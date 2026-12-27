@@ -68,6 +68,7 @@ Every removed (`-`) line should be explained by this file. Skipping this check o
 - [ ] Pi Coder, Documents and Monitoring open and close
 - [ ] Ask for a chart, then for a change to it: the second run still has the data. Stop a slow run: the variables are still there
 - [ ] Open an HTML artifact with a script error: the panel shows it, **Fix with AI** fills the message box, and the older version can be restored
+- [ ] iPhone and iPad: a swipe from either edge never goes back or forward, also after opening Pi and Monitoring
 - [ ] iPhone and iPad: open a long chat, wait a second, then swipe up quickly five times. It doesn't stop at "Older messages" (dozens of nonstop swipes can still get there before the next page), and the text never jumps when older messages load
 - [ ] Switch quickly between two long chats, then scroll up: older messages still load
 - [ ] PC: spin the mouse wheel up fast in a long chat. No leaps, and the scrollbar doesn't change size wildly
@@ -155,7 +156,7 @@ If upstream moves an extension slot, move the matching template in our user modu
 | Draft per chat, reopens the chat after a refresh, chat name and finished replies in the browser tab | `chat_session.js`, `init.js` | after `650e1d3a` |
 | The AI names new chats | `chat_names.py`, `ws_manager.py`, `channel.py` (`ai_chat_names`) | after `650e1d3a` |
 | Phone chat menu | `components/chat_menu.js`, `chat/chat_menu.css`, `chat/mobile_header.html` | after `650e1d3a` |
-| Phone fixes: sidebar, back button, tabs | `alpine-collapse.min.js`, `init.js`, `sidebar.css` | `88621129` `e1575407` `82fef6fc` |
+| Phone fixes: sidebar, back button, swipes from the edge, tabs | `alpine-collapse.min.js`, `init.js`, `edge_swipe.js`, `sidebar.css` | `88621129` `e1575407` `82fef6fc` |
 | Steady chat scrolling | `hold_place.js`, `base/ios_scroll.css`, `base/content_visibility.css`, `stores/ui.js` (`chatSettled()`, `watchUserScrolling()`, `_springTop()`), `stores/chat.js`, `directives/markdown.js` (`replaceHtml()`), `chat/index.html` | after `b735edee`, `87fece51`, `b96d7ce6`, `154642b6`, `2c33cb53` |
 | Every device shows the model in use | `ws_manager.py` (`selected_model()`), `routes/models.py`, `services/websockets.js`, `components/model_switcher.js` (`showSelected()`) | after `b735edee` |
 | Safer updates from Settings | `update.sh`, `update.bat`, `core/manager.py`, `routes/system.py` | |
@@ -279,8 +280,9 @@ Every upstream file we touch. **New** means we added the file.
 |---|---|
 | `chat_session.js` | **New.** Drafts, the last chat, the browser tab. Needs `loadChat()` to set `selectedChat` before its first `await`, `user_input`, `headerTitle()`, `streamingChatIds` and the `chat-deleted` event |
 | `hold_place.js` | **New.** Keeps your place when something above it changes size. Runs on every iPhone and iPad, and where the browser can't do it itself (`overflow-anchor`). Holds the part of a reply you are reading, so a picture above it can load. Needs `#messages`, `.turn`, `.message-wrapper.user`, `.agent-chain`, `.content`, `.older-turns` and `ui.browserHoldsPlace` |
-| `init.js` | Back-swipe guard acts only on the first history entry. Header height. Registers the image viewer. Calls `resumeChatSession()` right after `chat.load()`; `phone_alerts` relies on that order |
+| `init.js` | Back-swipe guard acts only on the first history entry, and is left out in the iPhone's home screen app, which then has nothing to go back to. Header height. Registers the image viewer. Calls `resumeChatSession()` right after `chat.load()`; `phone_alerts` relies on that order |
 | `multiline_input.js` | Detects extra lines from the text itself |
+| `edge_swipe.js` | **New.** iPhone and iPad only: a swipe from the edge doesn't go back or forward. `#` pages replace the address instead of adding to the history, so a module can't count on `history.back()` there (`pi_coder` checks `history.length`). Where there is still something to go back to, a 24px strip takes the swipe and passes taps on; the chat can't be scrolled from that strip |
 | `new_tab_links.js` | **New.** Links that lead out of the app open in a new tab, wherever they are. `#` links, downloads and links with their own `target` are left alone |
 | `components/chat_menu.js` | **New.** Phone chat menu |
 | `components/command_palette.js` | Loads models from `modelManager` |

@@ -1394,8 +1394,10 @@
             // its own address, so the phone's back gesture returns to the project
             openExtensions() {
                 this.projectsMenu = false;
-                this._extensionsInHistory = this.pageOpen;
+                const entries = history.length;
                 location.hash = EXTENSIONS_ROUTE;
+                // iPhone and iPad keep no history here (core's edge_swipe.js)
+                this._extensionsInHistory = this.pageOpen && history.length > entries;
             },
 
             closeExtensions() {

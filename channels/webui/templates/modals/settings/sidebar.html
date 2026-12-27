@@ -86,7 +86,7 @@
 
         <button 
             class="item" 
-            @click="await $store.system.restart()"
+            @click="await $store.system.askRestart()"
         >
             <span class="item-icon">{% include 'svg/reload.svg' %}</span>
             <span>Restart Server</span>

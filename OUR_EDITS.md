@@ -308,7 +308,7 @@ Every upstream file we touch. **New** means we added the file.
 | `stores/theming.js` | Falls back when the saved theme is gone. `refreshThemeList()` |
 | `stores/ui.js` | Scroll-to-bottom rewritten, stops as soon as you scroll. It follows a reply like a spring (`_springTop()`) instead of upstream's `_lerpHop()`, which starts every line with a jolt and on fast screens never quite reaches the end. `tapScrollToBottom()` for the down arrow, which also works while an iPhone is still gliding. `watchUserScrolling()` stops following a reply while a finger, a trackpad or a glide moves the chat. `chatSettled()` waits for that to end |
 | `stores/upload.js` | HTTP uploads with progress and retry |
-| `utils/command_registry.js` | Model commands from `modelManager`. `/clear` uses your command prefix |
+| `utils/command_registry.js` | Model commands from `modelManager`. `/clear` uses your command prefix. Restart asks through `askRestart()` |
 
 ### WebUI styles (`channels/webui/assets/css/`)
 
@@ -367,7 +367,7 @@ Every upstream file we touch. **New** means we added the file.
 | `modals/settings/appearance.html` | Reloads the theme list when opened |
 | `modals/settings/fields.html` | Model refresh button is off while loading |
 | `modals/settings/index.html` | Shows the API page |
-| `modals/settings/sidebar.html` | No `model` category. Uses `logoutWebUI()` |
+| `modals/settings/sidebar.html` | No `model` category. Uses `logoutWebUI()`. **Restart Server** asks first (`askRestart()`) |
 | `modals/settings/updates.html` | Aegis name |
 
 ### Built-in modules (`modules/`)

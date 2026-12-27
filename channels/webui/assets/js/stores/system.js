@@ -128,6 +128,12 @@ SYSTEM_STORE = {
         }
     },
 
+    // -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 12:03 +08:00 harness:Claude
+    async askRestart() {
+        const unsaved = Alpine.store('settings').hasChanges ? '\n\nYour unsaved settings changes will be lost.' : '';
+        if (confirm('Restart the server? Replies still being written will stop.' + unsaved)) await this.restart();
+    },
+
     async restart(message = 'Restarting server..') {
         this.message = message || "Restarting server..";
         this.restarting = true;

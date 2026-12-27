@@ -7,9 +7,9 @@ Read it before merging upstream, so our edits survive and nothing gets added twi
 
 | | |
 |---|---|
-| Ours | `dev` after `a219c890` |
+| Ours | `dev` after `97c039ac` |
 | Upstream | `upstream/dev` at `755e74c0`, fully merged. This is the branch we merge. `upstream/main` is older and already inside it |
-| Upstream files we changed or added | 178 (+12,538 / −2,323 lines), without this file |
+| Upstream files we changed or added | 179 (+12,547 / −2,323 lines), without this file |
 | `user_modules/` | All ours. None of it exists upstream, but it [runs there too](#on-the-original-openlumara) |
 
 **Contents**
@@ -323,6 +323,7 @@ Every upstream file we touch. **New** means we added the file.
 | `base/ios_scroll.css` | **New.** iPhone and iPad only: solid bars, and no `content-visibility` or `overflow-anchor` in the chat |
 | `base/content_visibility.css` | `.turn` can't shrink. Skipped turns were squeezed to 0px, so the chat's height changed by thousands of pixels while scrolling. An upstream bug, drop ours once they fix it |
 | `base/responsive.css` | Header spacing and settings toolbar on phones. 16px fields there, so iPhones don't zoom in. On touch screens a pinch or double tap no longer zooms the page (`touch-action` on `*`) |
+| `chat/ask.css` | A long command wraps in the confirmation box and keeps its lines. It ran off the screen, buttons too |
 | `chat/chat_menu.css` | **New.** Phone chat menu |
 | `chat/context_pill.css` | Cache hit rate |
 | `chat/custom_tool_views.css` | Image card |

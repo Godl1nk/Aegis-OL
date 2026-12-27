@@ -1726,6 +1726,8 @@ CHAT_STORE = {
         // router model-load progress takes over the indicator before prompt eval
         const load = Alpine.store("stream").modelLoad;
         if (load) {
+            // llama-swap only tells that it loads, not how far it is
+            const has_progress = load.percent != null;
             const percent = load.percent ?? 0;
 
             // trim the org prefix from the router's repo:tag id
@@ -1740,10 +1742,10 @@ CHAT_STORE = {
             return {
                 mode: "model_load",
                 percent,
-                percent_str: `${percent}%`,
-                remaining_str: `(${label}${stage})`,
+                percent_str: has_progress ? `${percent}%` : "",
+                remaining_str: has_progress ? `(${label}${stage})` : `${label}${stage}…`,
                 show_eta: false,
-                has_progress: true
+                has_progress
             };
         }
 

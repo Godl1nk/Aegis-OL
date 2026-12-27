@@ -1,6 +1,6 @@
 // -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-25 20:10 +08:00 harness:Claude
 /* What the Claude Desktop theme, and Aegis which is built on it, need besides styles: their fonts, the greeting
- * and the colour of the phone's top bar. Tells claude_working_v3.js which of them is on ("claude-theme"). */
+ * and the colour of the phone's top bar. Tells claude_working_v4.js which of them is on ("claude-theme"). */
 (() => {
     // by the effect in the theme's JSON; greetings for night, morning, afternoon and evening
     const THEMES = {

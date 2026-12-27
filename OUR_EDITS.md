@@ -148,7 +148,7 @@ If upstream moves an extension slot, move the matching template in our user modu
 | Tools can show images to the model | `core/toolcalls.py`, `core/chat.py`, `core/context.py` | `45324f02` |
 | Stop cancels a running tool at once | `core/chat.py`, `core/toolcalls.py` | `9bb02db7` |
 | Repair of chats with unfinished tool calls | `core/context.py` | `bbe4e0ca` |
-| llama-swap: load banner hidden, one retry after a model swap | `core/api.py` | `d9326543` `59b37a05` |
+| llama-swap: load banner shown as "Loading (model)", one retry after a model swap | `core/api.py`, `ws_manager.py` (`last_progress`), `stores/chat.js` (`promptprogress` without a percentage) | `d9326543` `59b37a05`, after `205ad02c` |
 | Questions answered in the chat they came from | `channels/webui/channel.py`, `services/prompt_forms.js` | `069b8034` |
 | Themed login page (the animated backgrounds are in the `extra_themes` module) | `stores/theming.js`, `login.html` | `016cfeaa` `329ac8d4` `1a193fc5` |
 | Aegis name and icons | See [Aegis rename](#aegis-rename) | `b99a9faf` `08a11a28` `4a1e2340` |
@@ -254,7 +254,7 @@ Every upstream file we touch. **New** means we added the file.
 | `settings_structure.py` | Aegis name |
 | `ui_extensions.py` | `?v=<modified time>` on module assets |
 | `utils.py` | `asset_version()` |
-| `ws_manager.py` | The message queue, and `start_stream()` reworked around it. Starts the naming when a reply ends. `selected_model()` goes out with every `stream_status` |
+| `ws_manager.py` | The message queue, and `start_stream()` reworked around it. Starts the naming when a reply ends. `selected_model()` goes out with every `stream_status`. `last_progress` tells a page that opens during loading or reading how far it is |
 | `routes/chats.py` | Error when a delete fails |
 | `routes/libraries.py` | Uses the shared update lock |
 | `routes/models.py` | **New.** Provider and model API. Tells every open page when the model or its options change |
@@ -296,7 +296,7 @@ Every upstream file we touch. **New** means we added the file.
 | `renderers/custom_tool_views/image_tools.js` | **New.** Image card in chat. An `<img>` can't send our request header, so pictures from the addresses in `IMAGE_TOOL_VIEW_PATHS` are fetched, once each, two screens before you reach them, and kept 10 s after their last use. A module that serves pictures needs its address in there |
 | `services/api.js` | `logoutWebUI()`. `simpleSocketSend()` returns whether it was sent |
 | `services/prompt_forms.js` | Form gets its prompt passed in, so several chats can each have one |
-| `services/websockets.js` | Queue, timings, `pendingPrompts`, safer end of stream. `stream_status` also brings the model. While the steps fold up at the end, `pinBottom()` leaves a chat that is still catching up to the pump |
+| `services/websockets.js` | Queue, timings, `pendingPrompts`, safer end of stream. `stream_status` also brings the model. Checks the connection when the page is shown again (`visibilitychange`), and reconnects if no answer comes in 3 seconds. While the steps fold up at the end, `pinBottom()` leaves a chat that is still catching up to the pump |
 | `stores/chat.js` | Ignores late replies from another chat. Uploads and double-send guard in `send()`. Older turns load 30 screens ahead, once the chat is shown, and unload beyond 40 while it is at rest; keep the second number larger, or they undo each other. `anchorToBottom()` starts the loading and `resetWindow()` no longer clears `_olderIntersecting`, else a quick switch between two long chats loads nothing. On iPhone and iPad they also load only at rest. A question that lets go of the top keeps its own height (`releasingPromptHeight`), it took the next one's before |
 | `stores/image_viewer.js` | **New.** Full-screen images |
 | `stores/notify.js` | Aegis name |

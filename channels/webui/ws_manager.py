@@ -21,6 +21,7 @@ class WebSocketManager:
         self.stream_indexes = {}
         self.streaming_chat_ids = []
         self.stream_states = {}
+        self.last_progress = {}
         self.streams = {}
         self.stream_order = []
         self._next_stream_id = 0
@@ -231,6 +232,7 @@ class WebSocketManager:
 
         if state == "idle":
             self.stream_states.pop(chat_id, None)
+            self.last_progress.pop(chat_id, None)
 
         # -- AI GENERATED CODE (Gemini 4 Neon) :: 2026-12-04 07:55 +08:00 harness:Antigravity
         # Guard against wiping an active root buffer opened by push_stream before user_message
@@ -262,6 +264,11 @@ class WebSocketManager:
             "state": state,
             "chat_id": chat_id,
         })
+
+        # -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 11:30 +08:00 harness:Claude
+        # a page opened while the model loads would not hear about it until it starts reading
+        if state == "processing" and chat_id in self.last_progress:
+            await websocket.send_json({"type": "token", "content": self.last_progress[chat_id], "chat_id": chat_id})
 
         for ask in list(self.pending_asks.values()):
             if ask.get("chat_id") in (None, chat_id) and not ask["future"].done():

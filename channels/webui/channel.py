@@ -567,6 +567,9 @@ Edit the config file for this, or use /config
                                 })
                                 await self.websocket_manager.set_stream_state("message_received", chat_id)
 
+                            if token_type in ("prompt_progress", "model_load_progress"):
+                                self.websocket_manager.last_progress[chat_id] = token
+
                             push_context_size = False
                             match token_type:
                                 case "reasoning":

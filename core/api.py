@@ -1615,6 +1615,8 @@ class APIClient():
                         loader_probe = (loader_probe + reason_part)[:200]
                         if loader_probe.lstrip().startswith("━") or "llama-swap loading model" in loader_probe:
                             loader_stream = True
+                            # -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 11:30 +08:00 harness:Claude
+                            yield {"type": "model_load_progress", "content": {"model": self.get_model(), "status": "loading"}}
                     if reason_part and loader_stream:
                         reason_part = None
                     if content_part:

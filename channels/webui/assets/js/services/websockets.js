@@ -131,6 +131,25 @@ async function scheduleWsReconnect() {
     }, 1000);
 }
 
+// -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 11:30 +08:00 harness:Claude
+// a phone can wake up with a connection that died while it slept, and only notice at the next heartbeat
+const WAKE_ANSWER_MS = 3000;
+document.addEventListener('visibilitychange', async () => {
+    const socket = wsSocket;
+    if (document.hidden || socket?.readyState !== WebSocket.OPEN) return;
+
+    const askedAt = Date.now();
+    await simpleSocketSend({ type: 'ping' });
+    await new Promise(resolve => setTimeout(resolve, WAKE_ANSWER_MS));
+    if (document.hidden || socket !== wsSocket || window.wsLastRx >= askedAt) return;
+
+    // closing a dead connection takes long to report back, so don't wait for it
+    const connectionLost = socket.onclose;
+    socket.onclose = socket.onmessage = null;
+    socket.close();
+    await connectionLost({ code: 1006, reason: 'no answer after waking up' });
+});
+
 async function answerAsk(answer) {
     const ask = Alpine.store('stream').pendingAsk;
     if (!ask) return;

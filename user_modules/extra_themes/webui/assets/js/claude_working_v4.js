@@ -124,8 +124,9 @@
             get text() {
                 if (!shown.phase) return shown.done;
                 if (shown.phase === "waiting") return shown.word;
-                const loading = this.progress?.mode === "model_load" && this.progress.remaining_str.replace(/^\(|\)$/g, "");
-                return `${loading || shown.word}…`;
+                const progress = Alpine.store("chat").promptprogress;
+                const loading = shown.phase === "reading" && progress.mode === "model_load";
+                return `${loading ? progress.remaining_str.replace(/^\(|\)$|…$/g, "") : shown.word}…`;
             },
             get detail() {
                 if (!shown.phase || shown.phase === "waiting") return "";

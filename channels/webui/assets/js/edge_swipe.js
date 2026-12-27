@@ -1,4 +1,4 @@
-// -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 12:15 +08:00 harness:Claude
+// -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 12:20 +08:00 harness:Claude
 /*
  * iPhone and iPad: a swipe from the edge of the screen must not go back or forward.
  * there is no switch for it, so:
@@ -14,21 +14,27 @@
     const TAP_PX = 10;
     const TAP_MS = 500;
 
-    let guarded = false;
+    let guardIndex = null;
     let pageBeforeSwipe = null;
+    const entryIndex = () => window.navigation?.currentEntry?.index ?? 0;
+    const onGuard = () => guardIndex !== null && entryIndex() >= guardIndex;
 
-    // iOS skips history entries that no tap has made, so init.js's guard doesn't stop a swipe
+    // iOS skips history entries that no tap has made, init.js's guard too. in Chrome a swipe then went to
+    // its New Tab page, with a gesture of its own that no page can stop and a white cover for 3 seconds
     document.addEventListener('click', (event) => {
         const nothingBefore = navigator.standalone && history.length === 1;
-        if (guarded || nothingBefore || !event.isTrusted) return;
+        if (onGuard() || nothingBefore || !event.isTrusted) return;
         history.pushState(null, '', location.href);
-        guarded = true;
+        guardIndex = entryIndex();
     }, true);
 
+    // a swipe went back anyway: keep the page and return to the guard, ready for the next one
     window.addEventListener('popstate', () => {
-        guarded = false;
+        // older versions can't tell a swipe from an opened # page, the next tap sets a new guard
+        if (!window.navigation) guardIndex = null;
+        if (guardIndex === null || onGuard()) return;
         if (pageBeforeSwipe) history.replaceState(history.state, '', pageBeforeSwipe);
-        pageBeforeSwipe = null;
+        history.forward();
     });
 
     // #documents and #pi are pages inside the app

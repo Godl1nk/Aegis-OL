@@ -3,13 +3,13 @@
 What this fork (Aegis) changes compared to [upstream OpenLumara](https://github.com/Rose22/openlumara).
 Read it before merging upstream, so our edits survive and nothing gets added twice.
 
-**Compared on 2026-12-25**
+**Compared on 2026-12-27**
 
 | | |
 |---|---|
-| Ours | `dev` after `a31d6171` |
+| Ours | `dev` after `a219c890` |
 | Upstream | `upstream/dev` at `755e74c0`, fully merged. This is the branch we merge. `upstream/main` is older and already inside it |
-| Upstream files we changed or added | 160 (+11,483 / −2,296 lines), without this file |
+| Upstream files we changed or added | 178 (+12,538 / −2,323 lines), without this file |
 | `user_modules/` | All ours. None of it exists upstream, but it [runs there too](#on-the-original-openlumara) |
 
 **Contents**
@@ -187,6 +187,8 @@ These look like small differences, but taking upstream's line changes how the ap
 | Self update | Pull | Fast-forward only. Stops with a note if the branches diverged |
 | Deleting a chat | Always | Refused while it is replying |
 | Scheduled jobs | Can use scheduler tools | Scheduler tools blocked inside a job |
+| A scheduled job that crashes, or gets no reply | Every later job stops, or it retries forever | It is logged and skipped. No reply after five tries (13 minutes) is said in the chat |
+| Clock for jobs and the calendar | The computer's | The Timezone of the Time module, through `core.user_now()` |
 | Module assets | Plain address | Adds `?v=<modified time>` |
 | Page refresh | Always the start page, `chat.load()` forgets the last chat | Reopens the chat, done by `chat_session.js` |
 | Alerts while the page is closed | None, a popup only on an open page | Web Push to phones and PCs, sent by `phone_alerts` |
@@ -219,9 +221,10 @@ Every upstream file we touch. **New** means we added the file.
 | `channel.py` | `on_ask`, `on_form`, `on_wizard`, `on_confirm` exist for type checking only, because modules detect them by presence. `_apply_request_tool_policy()` decides which tools one request may use |
 | `chat.py` | Cancel of the running turn and tool. One-time tool images. Cache and speed records. User's message shows before the server connects. `tools=` passed through streams. Remembers which model the frozen prompt was made for. A command ends with a `token_usage` event, so the context meter is right after `/compress` |
 | `chats.py` | Checks custom chat IDs. `get_focused()` returns the chat of the running tool |
-| `commands.py` | `/new` stays out of the old chat. `/stop` stops only its own chat. `/prompt` knows its chat. Shell commands pick `shell` over `host_shell`. `/compact` is the same as `/compress`, which no longer queues a "Compressing.." line that only showed up afterwards |
+| `commands.py` | `/new` stays out of the old chat. `/stop` stops only its own chat. `/prompt` knows its chat. Shell commands pick `shell` over `host_shell`. `/compact` is the same as `/compress`, which no longer queues a "Compressing.." line that only showed up afterwards. `/help` lists only the `/tools` commands that exist |
 | `config.py` | Provider settings added, global model settings removed. Safer comment saving |
 | `context.py` | Limits per model. The default of 1000 messages is upstream's, theirs is in `config.py`. Repairs unfinished tool calls. Compression can use its own model. Without one, it sends the chat's own tools and keeps the frozen system prompt until the summary is stored, so the server reuses what it already read. Upstream resets the prompt first. If the model calls a tool instead, `_request_summary()` is asked again without tools |
+| `functions.py` | `user_timezone()` and `user_now()` for the scheduler and the calendar |
 | `manager.py` | `update_lock`, `run_update_script()`. Removing a module keeps packages others still need |
 | `module.py` | `current_tool_channel` and `current_tool_chat`. Our user modules depend on both |
 | `module_manager.py` | `skills_root()`. `update_entry()` installs packages itself |
@@ -285,9 +288,10 @@ Every upstream file we touch. **New** means we added the file.
 | `edge_swipe.js` | **New.** iPhone and iPad only: a swipe from the edge doesn't go back or forward. `#` pages replace the address instead of adding to the history, so a module can't count on `history.back()` there (`pi_coder` checks `history.length`). Where there is still something to go back to, a 24px strip takes the swipe and passes taps on; the chat can't be scrolled from that strip. The first tap adds a guard entry to the history, because iOS skips entries made without one (`init.js`'s guard too) and Chrome then uses a swipe of its own to its New Tab page. If iOS goes back anyway, the page you are on stays and the app returns to the guard |
 | `new_tab_links.js` | **New.** Links that lead out of the app open in a new tab, wherever they are. `#` links, downloads and links with their own `target` are left alone |
 | `components/chat_menu.js` | **New.** Phone chat menu |
-| `components/command_palette.js` | Loads models from `modelManager` |
+| `components/command_palette.js` | Loads models from `modelManager`. Group headings get an empty `cmd`, because the template reads one and logged errors |
 | `components/model_switcher.js` | Rewritten, 47 lines upstream and about 930 here. `modelManager` store and pickers. `showSelected()` shows a switch made on another device |
 | `components/settings.js` | Opens straight to a category. Knows which settings are per model |
+| `components/sidebar_swipe.js` | No swipe while a window such as Settings is open |
 | `components/thinking_toggle.js` | Works on the active model instead of the global setting |
 | `directives/autoscroll.js` | Removes its `load` listener again |
 | `directives/height_ratchet.js` | While a reply is written, closing a box by hand gives its space back (`onToggle()`), and so do steps that fold by themselves once over a third of the screen is empty (`closeEmptySpace()`). Upstream leaves the gap until the reply is done. An upstream bug, drop ours once they fix it |
@@ -375,16 +379,17 @@ Every upstream file we touch. **New** means we added the file.
 | File | What we changed |
 |---|---|
 | `auto_backup/module.py` | Keeps all backups by default. Skips a file that disappears while the backup runs, and `node_modules` folders |
-| `calendar/module.py` | Date ranges respect time zones |
+| `calendar/module.py` | Date ranges respect time zones. Uses `core.user_now()` |
 | `characters/module.py` | Works when no chat is open |
 | `characters/webui/assets/js/characters.js` | Ignores late replies |
-| `coder/module.py` | Sandbox path fixes. The separate-sandbox note shows only when it is true |
+| `coder/module.py` | Sandbox path fixes. The separate-sandbox note shows only when it is true. Installs the versions from `pyproject.toml`, because `tree-sitter-language-pack` 2 breaks creating files |
+| `coder/templates/openlumara_channel.py` | Typo `stry` |
 | `docs/module.py` | Aegis in its description |
 | `file_manager/module.py` | Checks file size before reading |
 | `host_shell/module.py` | Strict confirmation, timeout |
 | `http/module.py` | Aegis user agent |
 | `models/module.py` | Works across providers. Image model, effort and more `/model` commands |
-| `scheduler/module.py` | Runs each job in its own chat's channel, catches up missed jobs, blocks scheduler tools inside jobs |
+| `scheduler/module.py` | Runs each job in its own chat's channel, catches up missed jobs, blocks scheduler tools inside jobs. Survives a failing job (upstream calls `self.log_error()`, which doesn't exist). Uses `core.user_now()` |
 | `shell/module.py` | Strict confirmation, stops the process on cancel, build files bundled |
 | `skills/module.py` | Shared skills folder, safer file creation |
 | `subagents/module.py` | Job handling rewritten. You can message a finished job |
@@ -395,7 +400,7 @@ Every upstream file we touch. **New** means we added the file.
 | `web_reader/pages.py` | **New.** Reads pages, PDFs, Stack Exchange questions and YouTube captions with `user_modules/research/reader.py`. Checks the Web Reader's settings for the address and every redirect, then cleans the text with `ContentSanitizer` without squashing code and paragraphs |
 | `web_reader/module.py` | `read()` hands over to `pages.py` and has `about`, `max_chars` and `links`; `read_multiple()` has `about`. Upstream's own way of reading is untouched below that and only runs when Research's files or packages are missing |
 | `stable_diffusion/image_tools.py` | **New.** Editing tools and generation through the selected provider |
-| `stable_diffusion/module.py` | Approval, model picker, thumbnails, batch delete and zip |
+| `stable_diffusion/module.py` | Its ready line uses `self.log()`, because there is no channel yet. Approval, model picker, thumbnails, batch delete and zip |
 | `stable_diffusion/webui/assets/css/sd_gallery.css` | Gallery selection |
 | `stable_diffusion/webui/assets/js/sd_images.js` | Model picker, selection, batch actions |
 | `stable_diffusion/webui/templates/modals/sd_gallery_image.html` | Hides favourite and edit on images from the old `image_tools` module |

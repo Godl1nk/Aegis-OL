@@ -115,7 +115,7 @@ const PALETTE = {
         const rows = [];
         for (const group of groups) {
             if (withHeaders && group.label) {
-                rows.push({ id: 'hdr-' + group.label, header: true, label: group.label });
+                rows.push({ id: 'hdr-' + group.label, header: true, label: group.label, cmd: {} });
             }
             for (const cmd of group.items) {
                 rows.push({ id: cmd.id, cmd });
@@ -171,7 +171,7 @@ const PALETTE = {
     },
 
     async runItem(cmd) {
-        if (!cmd) return;
+        if (!cmd?.run) return;
 
         this.recents = [cmd.id, ...this.recents.filter(r => r !== cmd.id)].slice(0, 8);
         localStorage.setItem(PALETTE_RECENTS_KEY, JSON.stringify(this.recents));

@@ -130,8 +130,7 @@ class Commands:
         },
         "tools": {
             "": "lists tools available to the AI",
-            "search <query>": "searches the tool catalog",
-            "load <name> [name2 ...]": "loads tools by exact name",
+            "load <module> [module2 ...]": "loads all tools of a module",
         },
         "__SPACER__4": "",
         # system

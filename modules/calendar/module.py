@@ -55,7 +55,7 @@ class Calendar(core.module.Module):
     async def _schedule_notification(self, event: dict):
         """schedules a notification for an event."""
         event_time = datetime.datetime.fromisoformat(event["date"])
-        now = datetime.datetime.now()
+        now = core.user_now()
 
         window_minutes = int(event.get("notification_window", self.config.get("notification_window")))
         window_seconds = window_minutes * 60
@@ -93,7 +93,7 @@ class Calendar(core.module.Module):
         chat = await channel.chats.custom_chat("calendar", title="Calendar")
 
         event_time = datetime.datetime.fromisoformat(event["date"])
-        now = datetime.datetime.now()
+        now = core.user_now()
         diff_seconds = (event_time - now).total_seconds()
         minutes_left = int(diff_seconds / 60)
 
@@ -120,7 +120,7 @@ class Calendar(core.module.Module):
         date_range = int(self.config.get("range", default=7))
         include_past = self.config.get("include_past_events")
 
-        today = datetime.datetime.today()
+        today = core.user_now()
 
         # future is always today + the configured range
         future_boundary = today + datetime.timedelta(days=date_range)
@@ -152,7 +152,7 @@ class Calendar(core.module.Module):
             date_only = datetime.date.fromisoformat(text)
         except ValueError:
             timestamp = datetime.datetime.fromisoformat(text)
-            return timestamp.astimezone().replace(tzinfo=None) if timestamp.tzinfo else timestamp
+            return timestamp.astimezone(core.user_timezone()).replace(tzinfo=None) if timestamp.tzinfo else timestamp
         return datetime.datetime.combine(date_only, datetime.time.max if end_of_day else datetime.time.min)
 
     async def on_system_prompt(self):
@@ -235,7 +235,7 @@ class Calendar(core.module.Module):
     @core.module.command("calendar", send_to_ai=False)
     async def cmd_calendar(self, args: list):
         """Look up calendar events in a date range. Without dates, uses configured range."""
-        today = datetime.datetime.today()
+        today = core.user_now()
 
         # No args = configured range
         if not args:
@@ -324,7 +324,7 @@ class Calendar(core.module.Module):
             days = 14
         days = max(1, min(days, 365))
 
-        now = datetime.datetime.now()
+        now = core.user_now()
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         end = now + datetime.timedelta(days=days)
 

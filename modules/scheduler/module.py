@@ -83,11 +83,13 @@ class Scheduler(core.module.Module):
 
                 if delay > 0:
                     self._reschedule_event.clear()
+                    # -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 12:56 +08:00 harness:Claude
+                    # look again every minute, so a changed clock or timezone counts right away
                     try:
-                        await asyncio.wait_for(self._reschedule_event.wait(), timeout=delay)
-                        continue
+                        await asyncio.wait_for(self._reschedule_event.wait(), timeout=min(delay, 60))
                     except asyncio.TimeoutError:
                         pass
+                    continue
 
                 # Re-fetch job from storage (might have been edited/removed)
                 job_id = next_job.get("id")
@@ -101,7 +103,7 @@ class Scheduler(core.module.Module):
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self.log_error("[SCHEDULER] error in dispatcher loop", e)
+                self.log("scheduler", f"error in dispatcher loop: {core.detail_error(e)}")
                 # Brief sleep to avoid tight error loops
                 await asyncio.sleep(5)
 
@@ -110,7 +112,7 @@ class Scheduler(core.module.Module):
         Returns (job_dict, delay_seconds) for the job with the earliest trigger_time.
         Returns (None, None) if no jobs are scheduled.
         """
-        now = datetime.datetime.now()
+        now = core.user_now()
         earliest_job = None
         earliest_delay = None
 
@@ -149,6 +151,8 @@ class Scheduler(core.module.Module):
                 if asyncio.current_task().cancelling():
                     raise
                 self.log("scheduler", f"job {job_id} stopped")
+            except Exception as e:
+                self.log("scheduler", f"job {job_id} failed: {core.detail_error(e)}")
 
             # Check if the job still exists in storage (might have been removed during execution)
             idx = self._get_index(job_id)
@@ -162,7 +166,7 @@ class Scheduler(core.module.Module):
                 self._remove_job_from_storage(job_id)
 
         except Exception as e:
-            self.log_error(f"[SCHEDULER] error executing job {job_id}", e)
+            self.log("scheduler", f"error finishing job {job_id}: {core.detail_error(e)}")
 
     def _reschedule_recurring_job(self, job: dict) -> None:
         """Updates a recurring job's trigger_time to the next future occurrence."""
@@ -173,7 +177,7 @@ class Scheduler(core.module.Module):
         try:
             current_trigger = datetime.datetime.fromisoformat(job.get("trigger_time", ""))
         except (ValueError, TypeError):
-            current_trigger = datetime.datetime.now()
+            current_trigger = core.user_now()
 
         next_time = self._calculate_next_from(current_trigger, recur)
 
@@ -182,7 +186,7 @@ class Scheduler(core.module.Module):
             return
 
         # -- AI GENERATED CODE (GPT-6.2-Sol) :: 2026-12-08 08:04 +08:00 harness:Codex
-        now = datetime.datetime.now()
+        now = core.user_now()
         if next_time <= now and recur.get("target_hour") is None:
             interval = next_time - current_trigger
             next_time += interval * ((now - next_time) // interval + 1)
@@ -273,10 +277,10 @@ Use tools if needed. For simple reminders, do not use tools.
             "content": action
         }
 
-        # Retry loop
-        base_delay = 5  # seconds
-
-        while True:
+        # -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 12:56 +08:00 harness:Claude
+        # five tries in about 13 minutes, so a model server that is starting up can still answer
+        for delay in (0, 5, 30, 120, 600):
+            await asyncio.sleep(delay)
             try:
                 final_messages = []
                 match self.config.get("prompt_strategy"):
@@ -296,12 +300,12 @@ Use tools if needed. For simple reminders, do not use tools.
                 response = await chat.push_stream(stream, use_tools=True, tools=fixed_tools)
                 if response.get("content") or response.get("reasoning_content"):
                     break
-                self.log("scheduler", f"job {job_id}: empty response, retrying in {base_delay}s")
+                self.log("scheduler", f"job {job_id}: empty response")
 
             except Exception as e:
-                self.log("scheduler", f"job {job_id}: failed: {e}, retrying in {base_delay}s")
-
-            await asyncio.sleep(base_delay)
+                self.log("scheduler", f"job {job_id}: failed: {e}")
+        else:
+            response = {"role": "assistant", "content": f"This scheduled job got no reply from the model: {action}"}
 
         await chat.messages.add(response)
 
@@ -311,7 +315,7 @@ Use tools if needed. For simple reminders, do not use tools.
 
     def _calculate_next_trigger(self, recur: dict) -> datetime.datetime:
         """Calculates the next trigger datetime from now based on recurrence dict."""
-        return self._calculate_next_from(datetime.datetime.now(), recur)
+        return self._calculate_next_from(core.user_now(), recur)
 
     def _calculate_next_from(self, base: datetime.datetime, recur: dict) -> datetime.datetime:
         """

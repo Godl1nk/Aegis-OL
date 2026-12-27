@@ -100,7 +100,7 @@ Use `git clone`. The file `curl.sh` in the repository installs the original Open
 
 The first start takes about a minute, because it installs what it needs into `.venv/` in this folder.
 It is ready when it says `Starting WebUI on http://127.0.0.1:3000`. `failed to load module artifacts`
-during the very first start is normal: it loads a moment later.
+or `humanizer` during the very first start is normal: they load a moment later.
 
 **An AI that needs its terminal back** can start it in the background and read the log:
 
@@ -494,10 +494,10 @@ They are in settings → **Modules**. These are on from the start: `auto_backup`
 | `coder` | Edits code in folders you allow | Sandbox Paths: the folders. Pi Coder is the stronger choice for whole projects |
 | `skills` | Uses skill files | Put them in `skills/`, or install them under **Your Skills** |
 | `subagents` | Hands small jobs to helpers | Run In Background only if your server can answer two requests at once |
-| `scheduler`, `calendar` | Jobs and reminders | Notification Channel: where to tell you (`webui`, `telegram`, …) |
+| `scheduler`, `calendar` | Jobs and reminders, on the clock of `time` below | Notification Channel: where to tell you (`webui`, `telegram`, …) |
 | `memory` | Remembers things about you | Insert Nudge Prompt, if the AI forgets to use it |
 | `identity` | The AI's character and your standing wishes | Identity: write it here. Allow Ai To Change Identity |
-| `time` | Tells the AI the time | Timezone, if it isn't the computer's |
+| `time` | Tells the AI the time | Timezone, if it isn't the computer's. A rented server is often on UTC. Restart after changing it |
 | `writing_style` | Tone, length, emoji, lists | Pick from the lists |
 | `characters` | Role play | Your Name, Your Profile |
 | `notes`, `lists`, `calculator`, `ui` | Notes, lists, exact sums, questions with buttons | Nothing |

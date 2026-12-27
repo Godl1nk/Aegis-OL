@@ -1,4 +1,5 @@
 import core
+import datetime
 import os
 import sys
 import asyncio
@@ -6,6 +7,7 @@ import errno
 import time
 import traceback
 import urllib.parse
+import zoneinfo
 
 def log(category: str, msg: str):
     """
@@ -43,6 +45,16 @@ def log_error(msg: str, e: Exception):
         tb = traceback.format_exception(e)
         core.manager.global_instance.log("error", f"{msg}: {detail_error(e)}\n{tb}")
 
+
+# -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-27 12:56 +08:00 harness:Claude
+def user_timezone():
+    """the Timezone picked in the Time module, or None for this computer's own"""
+    name = core.config.get("modules", "settings", "time", "timezone", default="local")
+    return None if name == "local" else zoneinfo.ZoneInfo(name)
+
+def user_now():
+    """the user's clock time, without a timezone attached"""
+    return datetime.datetime.now(user_timezone()).replace(tzinfo=None)
 
 async def async_run_method(obj, func_name, *args, **kwargs):
     """runs a method on a class regardless of whether it's async or sync"""

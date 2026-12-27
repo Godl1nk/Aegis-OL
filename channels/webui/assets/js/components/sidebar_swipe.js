@@ -37,7 +37,7 @@
     document.addEventListener('touchstart', function (e) {
         g = null;
         var t = e.touches && e.touches[0];
-        if (!t || !isMobile()) return;
+        if (!t || !isMobile() || Alpine.store('ui').currentModal) return;
 
         var dir = 0;
         if (t.clientX <= EDGE_ZONE && !isOpen()) dir = 1;

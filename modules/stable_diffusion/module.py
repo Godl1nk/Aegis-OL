@@ -250,7 +250,7 @@ class StableDiffusion(ImageTools, core.module.Module):
         # categories are recorded)
         self._categories = set()
         self._load_categories()
-        self.channel.log(self.name, 'Stable Diffusion Module ready. Backend: {} @ {} | images: {}'.format(
+        self.log(self.name, 'Stable Diffusion Module ready. Backend: {} @ {} | images: {}'.format(
             self.config.get('backend'), self.config.get('URL'), self.output_dir))
 
     # ---- legacy token manifest (sd_manifest.json) -------------------------

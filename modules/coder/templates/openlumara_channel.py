@@ -166,7 +166,7 @@ class MyChannel(core.channel.Channel):
         print(f"[PUSH] {message_content}", flush=True)
 
     # IMPORTANT: on_log is not async
-    def on_log(self, category: stry, message: str):
+    def on_log(self, category: str, message: str):
         """Triggers whenever a log message is sent by the framework. These are system logs, console messages that are meant to convey technical or debug information. Show them in whichever way you prefer."""
         # Using a simple print statement here as an example. Again, display this in a manner that makes the most sense for your channel.
         print(f"[{self.name}] {category}: {message}")

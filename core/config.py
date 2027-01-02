@@ -46,7 +46,8 @@ core_settings_schema = {
         },
         "concurrent_streams": {
             "default": 2,
-            "description": "How many concurrent streams to allow. Beyond this limit, requests will be queued"
+            "description": "How many concurrent streams to allow. Beyond this limit, requests will be queued",
+            "depends": "enable_concurrency"
         },
         "cmd_prefix": {
             "default": "/",
@@ -56,6 +57,10 @@ core_settings_schema = {
             "default": 30,
             "description": "Timeout in seconds for tool execution. This applies per individual tool, and is used to forcefully kill off tools that run too long."
         },
+        "max_toolcall_result_size": {
+            "default": 16384,
+            "description": "Max size (in tokens) that a toolcall's results may be. Longer results keep their start and end."
+        }
     },
     "api": {
         "url": {

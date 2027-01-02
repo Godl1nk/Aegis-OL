@@ -10,11 +10,14 @@ const PALETTE = {
     recents: [],
 
     toggle() {
-        if (this.visible) this.close();
+        if (this.visible && !this._leaving) this.close();
         else this.open();
     },
 
     async open() {
+        clearTimeout(this._closeTimer);
+        this._leaving = false;
+        document.body.classList.remove('palette-leaving');
         this.visible = true;
         this.query = '';
         this.activeIndex = 0;
@@ -45,6 +48,24 @@ const PALETTE = {
     },
 
     close() {
+        if (this._leaving) {
+            clearTimeout(this._closeTimer);
+            this._leaving = false;
+            document.body.classList.remove('palette-leaving');
+        } else if (this.visible &&
+            window.matchMedia('(prefers-reduced-motion: no-preference)').matches &&
+            document.querySelector('.cmd-palette')) {
+            this._leaving = true;
+            document.body.classList.add('palette-leaving');
+            this._closeTimer = setTimeout(() => {
+                this._leaving = false;
+                document.body.classList.remove('palette-leaving');
+                this.visible = false;
+                this.query = '';
+            }, 190);
+            return;
+        }
+
         this.visible = false;
         this.query = '';
     },

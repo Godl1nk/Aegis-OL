@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+import json
 
 import fastapi
 import starlette.websockets
@@ -23,7 +24,6 @@ class WebSocketManager:
         self.stream_states = {}
         self.last_progress = {}
         self.streams = {}
-        self.stream_order = []
         self._next_stream_id = 0
         self.stacks = {}
         self.pending_asks = {}
@@ -31,6 +31,9 @@ class WebSocketManager:
         self._send_now_lock = asyncio.Lock()
         self._reserved_chat_ids = set()
         self._drain_task = None
+        # mirror of the core's waiting line, keyed by chat: {chat_id: "Queued: 2 requests pending"}
+        self.request_queue = {}
+        self._bg_tasks = set()
 
     # -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-25 18:20 +08:00 harness:Claude
     def is_busy(self, chat_id) -> bool:
@@ -142,22 +145,27 @@ class WebSocketManager:
             "attach_step": attach_step,
             "chat_id": chat_id,
         }
-        self.stream_order.append(stream_id)
         stack.append(stream_id)
         return stream_id, parent, attach_step
 
+    # -- AI GENERATED CODE (Qwen4-35B-A3B) :: 2027-01-01 harness:openlumara
     def end_stream(self, stream_id):
         chat_id = self.streams.get(stream_id, {}).get("chat_id")
         stack = self.stacks.get(chat_id)
         if stack and stream_id in stack:
             stack.remove(stream_id)
+            # -- AI GENERATED CODE (Qwen4-35B-A3B) :: 2027-01-01 harness:openlumara
+            # don't leave empty per-chat stacks hanging around forever
+            if not stack:
+                self.stacks.pop(chat_id, None)
+        # finished subagents stay until the reply ends, for pages opened in the meantime
+        if self.streams.get(stream_id, {}).get("parent") is None:
+            self.streams.pop(stream_id, None)
 
     def reset_streams(self, chat_id):
-        for stream_id in list(self.stream_order):
-            if self.streams.get(stream_id, {}).get("chat_id") != chat_id:
-                continue
-            self.streams.pop(stream_id, None)
-            self.stream_order.remove(stream_id)
+        for stream_id, buf in list(self.streams.items()):
+            if buf.get("chat_id") == chat_id:
+                self.streams.pop(stream_id, None)
 
         self.stacks.pop(chat_id, None)
 
@@ -196,16 +204,19 @@ class WebSocketManager:
         last = final[-1]
         last["content"] = (last.get("content") or "") + delta["text"]
 
-    async def push_context_update(self, chat_id, connection=None):
+    async def push_context_update(self, chat_id, connection=None, size=None):
         if chat_id is None:
             return
 
         try:
-            chat = await self.channel.chats.get(chat_id)
-            if chat is None:
-                return
+            if size is None:
+                chat = await self.channel.chats.get(chat_id)
+                if chat is None:
+                    return
 
-            size = utils.serialize_for_json(await chat.context.get_size())
+                size = await chat.context.get_size()
+
+            size = utils.serialize_for_json(size)
             messages = [
                 {"type": "token_usage", "content": size["total_tokens"], "source": "estimation", "chat_id": chat_id},
                 {"type": "context_size", "content": size, "chat_id": chat_id},
@@ -218,6 +229,26 @@ class WebSocketManager:
                     await self.broadcast(message)
         except Exception as e:
             self.channel.log(self.channel.name, f"error pushing context update: {core.detail_error(e)}")
+
+    def set_request_queue(self, chat_ids):
+        """store the core's waiting line and push it to all clients as labeled text.
+        called by the channel's on_request_queue hook, which the core api calls
+        whenever a request enters or leaves the concurrency gate queue.
+        chat_ids is the ordered list of waiting chats (None = a request with no
+        chat, kept so positions stay honest); labels come from the shared
+        core.api.request_queue_label so all channels word it identically"""
+        queued = {}
+        chat_ids = list(chat_ids or [])
+        for index, chat_id in enumerate(chat_ids):
+            if not chat_id or chat_id in queued:
+                # first occurrence wins: the label tracks the chat's earliest
+                # queued request. same-chat entries behind it would only
+                # inflate the number, and requests that already got a slot
+                # re-enter the waiting list at the end, never shifting this
+                continue
+            queued[chat_id] = core.api.request_queue_label(index)
+        self.request_queue = queued
+        self.schedule_broadcast({"type": "request_queue", "queued": self.request_queue})
 
     async def set_stream_state(self, state: str, chat_id):
         if chat_id is None:
@@ -278,8 +309,7 @@ class WebSocketManager:
             return
 
         active_stack = self.stacks.get(chat_id) or []
-        for stream_id in sorted(self.stream_order):
-            buf = self.streams.get(stream_id)
+        for stream_id, buf in list(self.streams.items()):
             if not buf or buf.get("chat_id") != chat_id:
                 continue
 
@@ -305,14 +335,22 @@ class WebSocketManager:
     async def send_stream_snapshot(self, websocket, chat_id=None):
         await websocket.send_json(await self._stream_status())
         await websocket.send_json(self._queue_status())
+        await websocket.send_json({"type": "request_queue", "queued": self.request_queue})
         await self.send_chat_snapshot(websocket, chat_id)
 
     async def connect(self, websocket: fastapi.WebSocket):
         await websocket.accept()
         self.active_connections.append(websocket)
-
-        await websocket.send_json({"type": "ready"})
-        await self.send_stream_snapshot(websocket)
+        try:
+            await websocket.send_json({"type": "ready"})
+            await self.send_stream_snapshot(websocket)
+        except BaseException:
+            self.disconnect(websocket)
+            try:
+                await websocket.close()
+            except Exception:
+                pass
+            raise
 
     def disconnect(self, websocket: fastapi.WebSocket):
         if websocket in self.active_connections:
@@ -325,18 +363,48 @@ class WebSocketManager:
         except Exception:
             pass
 
+    # -- AI GENERATED CODE (Qwen4-35B-A3B) :: 2027-01-01 harness:openlumara
+    def schedule_broadcast(self, message):
+        """fire-and-forget broadcast for sync callers. the task is kept in
+        _bg_tasks so the event loop holds a strong reference until it
+        finishes, then it is discarded - no untracked task leaks"""
+        if not self.active_connections:
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self.broadcast(message))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
     async def broadcast(self, message: dict):
         """broadcast a websocket event to all connected clients.
 
         -- AI GENERATED CODE (Qwen3.8-Flash-Next-Gufo) :: (2026-11-24) harness:openlumara
         sends run concurrently: one stalled client (backgrounded tab, full
         socket buffer) used to hold up delivery to every other client for up
-        to SEND_TIMEOUT seconds per broadcast event."""
+        to SEND_TIMEOUT seconds per broadcast event.
+
+        -- AI GENERATED CODE (Qwen3.8-Flash-Next) :: 2027-01-08 harness:openlumara
+        the payload is json-encoded once per event instead of once per
+        client: on the token stream that was a full dumps pass per client
+        per token. the dumps stays inside the broadcast so a non-serializable
+        field degrades to a sanitized copy instead of killing the stream."""
+        if not self.active_connections:
+            return
+
+        try:
+            payload = json.dumps(message)
+        except TypeError:
+            payload = json.dumps(utils.serialize_for_json(message))
+
         async def _send(connection):
             try:
                 if connection.client_state == starlette.websockets.WebSocketState.CONNECTED:
                     await asyncio.wait_for(
-                        connection.send_json(message), timeout=self.SEND_TIMEOUT
+                        connection.send_text(payload), timeout=self.SEND_TIMEOUT
                     )
             except Exception:
                 return connection
@@ -369,19 +437,24 @@ class WebSocketManager:
                 )
             )
         finally:
-            if self.stream_tasks.get(chat_id) is not me:
-                return
+            # a stream that got superseded (interrupted, or its chat deleted)
+            # is cleaned up by whoever replaced it - do not double-fire here.
+            # never 'return' inside finally: it swallows in-flight exceptions
+            if self.stream_tasks.get(chat_id) is me:
+                self.stream_tasks.pop(chat_id, None)
+                self.stream_indexes.pop(chat_id, None)
 
-            self.stream_tasks.pop(chat_id, None)
-            self.stream_indexes.pop(chat_id, None)
-
-            await self.broadcast({
-                "type": "stream_complete",
-                "chat_id": chat_id,
-                "revision": getattr(chat.messages, "revision", None),
-            })
-            await self.set_stream_state("idle", chat_id)
-            await self.unregister_stream(chat_id)
+                try:
+                    await self.broadcast({
+                        "type": "stream_complete",
+                        "chat_id": chat_id,
+                        "revision": getattr(chat.messages, "revision", None),
+                    })
+                finally:
+                    try:
+                        await self.set_stream_state("idle", chat_id)
+                    finally:
+                        await self.unregister_stream(chat_id)
 
     async def _stop_stream(self, chat_id) -> bool:
         chat = await self.channel.chats.get(chat_id)

@@ -18,7 +18,7 @@ window.addEventListener('popstate', (event) => {
     if (event.state?.backGuard) history.pushState(null, '', location.href);
 });
 
-document.addEventListener('alpine:init', async () => {
+async function initializeOpenLumara() {
     // -- AI GENERATED CODE (GPT-6.2-Sol) :: 2026-11-24 07:36 +08:00 harness:Codex
     // the chat runs under its header, window.css needs to know how far
     const chatHeader = document.querySelector('#chat-window > header');
@@ -60,6 +60,11 @@ document.addEventListener('alpine:init', async () => {
     Alpine.directive('height-ratchet', (el, { expression }, { evaluateLater, effect, cleanup }) =>
         heightRatchet(el, evaluateLater(expression), effect, cleanup));
 
+    // fading indicators hold their vertical spot instead of being shoved down by the
+    // bubble that replaces them. that bubble lands in the same tick as the leave
+    // classes, so the spot is only knowable from the frame before: track it per frame
+    Alpine.directive('hold-on-leave', (el, { expression, modifiers }, { cleanup }) => cleanup(holdOnLeave(el, expression, modifiers.includes('out-of-flow'))));
+
     // sticky user message floating above the assistant message being viewed
     Alpine.directive('prompt-marker', (el, { expression }, { evaluateLater, cleanup }) => {
         const run = evaluateLater(expression);
@@ -67,6 +72,8 @@ document.addEventListener('alpine:init', async () => {
     });
 
     Alpine.directive('long-press', (el, modifiers, { cleanup }) => cleanup(longPressBind(el)));
+
+    Alpine.directive('peek-scroller', (el, modifiers, { cleanup }) => cleanup(window.initPeekScroller(el)));
 
     Alpine.directive('cmd-icon', (el, { expression }, { evaluate }) => {
         el.replaceChildren();
@@ -78,7 +85,6 @@ document.addEventListener('alpine:init', async () => {
         if (src || fallback) el.appendChild((src ?? fallback).firstElementChild.cloneNode(true));
     });
 
-    self.notice = "Please wait, connecting to backend server..";
     await connectWebSocket();
 
     if ('serviceWorker' in navigator) {
@@ -113,7 +119,23 @@ document.addEventListener('alpine:init', async () => {
         document.getElementById('messages')?.classList.remove('anchor-hidden');
     }
 
+    // static element: attached here rather than via directive, so this
+    // never depends on alpine's tree-walk timing
+    const messagesEl = document.getElementById('messages');
+    if (messagesEl) bubbleIn(messagesEl);
+
     document.getElementById('user-input')?.focus();
 
     await registerKeyboardShortcuts();
+}
+
+document.addEventListener('alpine:init', async () => {
+    try {
+        await initializeOpenLumara();
+    } catch (error) {
+        console.error('OpenLumara initialization failed:', error);
+        window.hidePageLoader?.();
+    } finally {
+        Alpine.nextTick(() => window.hidePageLoader?.());
+    }
 });

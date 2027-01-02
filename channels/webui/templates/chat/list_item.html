@@ -5,19 +5,22 @@
         renameValue: '',
         menuOpen: false,
         menuTop: 0,
-        menuLeft: 0
+        menuLeft: 0,
+        staggerIn: !$store.chat.staggerSeenChats.has(chat.id)
     }, peekVisibilityData(chat.id))"
     @contextmenu.prevent="$store.chat.menuSelectChat(chat.id); window.dispatchEvent(new CustomEvent('chat-menu-opening')); menuTop = $event.clientY; menuLeft = Math.min($event.clientX, window.innerWidth - 184); menuOpen = true"
     x-long-press
     @long-press="if (!renaming) { $store.chat.menuSelectChat(chat.id); window.dispatchEvent(new CustomEvent('chat-menu-opening')); menuTop = Math.min($event.detail.y + 32, window.innerHeight - 190); menuLeft = Math.max(8, Math.min($event.detail.x, window.innerWidth - 220)); menuOpen = true; }"
     @chat-menu-opening.window="menuOpen = false"
     :id="`chat-${chat.id}`"
+    :style="`--chat-delay: ${Math.min(i, 14) * 28}ms`"
     class="item"
     :class="{
         'active': chat.id === $store.chat.selectedChat,
         'selected': $store.chat.isChatSelected(chat.id),
         'renaming': renaming,
-        'is-streaming': $store.stream.isStreamingChat(chat.id)
+        'is-streaming': $store.stream.isStreamingChat(chat.id),
+        'stagger-in': staggerIn
     }"
     @click="
         if (!renaming) {
@@ -32,7 +35,8 @@
             }
         }
     "
-    x-init="initPeek($el)"
+    @animationend.self="if ($event.animationName === 'chat-item-in') { staggerIn = false; }"
+    x-init="initPeek($el); $store.chat.staggerSeenChats.add(chat.id)"
 >
     <div>
         <div class="title-row">
@@ -74,6 +78,12 @@
                     {% include 'svg/tag.svg' %}
                     <template x-teleport="body">
                         <div class="tag-popup" x-show="open"
+                            x-transition:enter="cam-slide"
+                            x-transition:enter-start="cam-slide-down"
+                            x-transition:enter-end="cam-slide-up"
+                            x-transition:leave="cam-slide"
+                            x-transition:leave-start="cam-slide-up"
+                            x-transition:leave-end="cam-slide-down"
                             :style="`top: ${top}px; left: ${left}px`"
                             @mouseenter="open = true" @mouseleave="open = false"
                             @click.stop>
@@ -131,19 +141,19 @@
             x-data="streamCardData(chat.id)">
             <span class="item-stream-text stream-muted stream-peek-icon" x-show="thinking()">
                 {% include 'svg/brain.svg' %}
-                <span class="stream-peek-scroll" x-init="initPeekScroller($el)">
+                <span class="stream-peek-scroll" x-peek-scroller>
                     <span x-fade-text="reasoningPeekLine() || 'thinking..'"></span>
                 </span>
             </span>
             <span class="item-stream-text stream-peek-icon" x-show="toolBusy()">
                 {% include 'svg/wrench.svg' %}
-                <span class="stream-peek-scroll" x-init="initPeekScroller($el)">
+                <span class="stream-peek-scroll" x-peek-scroller>
                     <span x-fade-text="toolLabel()"></span>
                 </span>
             </span>
             <span class="item-stream-text stream-peek-icon" x-show="peekLine() && !thinking() && !toolBusy()">
                 {% include 'svg/pencil.svg' %}
-                <span class="stream-peek-scroll" x-init="initPeekScroller($el)">
+                <span class="stream-peek-scroll" x-peek-scroller>
                     <span x-fade-text="peekLine()"></span>
                 </span>
             </span>

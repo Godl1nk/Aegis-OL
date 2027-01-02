@@ -73,6 +73,36 @@ function settingsModal() {
         themeMode: localStorage.getItem('themeMode') || 'dark',
 
         fontFamily: localStorage.getItem('fontFamily') || 'default',
+        fontFamilyOptions: [
+            { value: 'default', label: 'System Default' },
+            { value: 'Arial', label: 'Arial' },
+            { value: 'Helvetica', label: 'Helvetica' },
+            { value: 'Calibri', label: 'Calibri' },
+            { value: 'Segoe UI', label: 'Segoe UI' },
+            { value: 'Georgia', label: 'Georgia' },
+            { value: 'Verdana', label: 'Verdana' },
+            { value: 'Consolas', label: 'Consolas' },
+            { value: 'Courier New', label: 'Courier New' },
+            { value: 'Inter', label: 'Inter' },
+            { value: 'Roboto', label: 'Roboto' },
+            { value: 'Roboto Mono', label: 'Roboto Mono' },
+            { value: 'Lato', label: 'Lato' },
+            { value: 'Open Sans', label: 'Open Sans' },
+            { value: 'Ubuntu', label: 'Ubuntu' },
+            { value: 'Poppins', label: 'Poppins' },
+            { value: 'Montserrat', label: 'Montserrat' },
+            { value: 'Nunito', label: 'Nunito' },
+            { value: 'Source Sans 3', label: 'Source Sans 3' },
+            { value: 'Inconsolata', label: 'Inconsolata' },
+            { value: 'Raleway', label: 'Raleway' },
+            { value: 'Quicksand', label: 'Quicksand' },
+            { value: 'Comfortaa', label: 'Comfortaa' },
+            { value: 'Fredoka', label: 'Fredoka' },
+            { value: 'Pacifico', label: 'Pacifico' },
+            { value: 'Lobster', label: 'Lobster' },
+            { value: 'Dancing Script', label: 'Dancing Script' },
+            { value: 'Caveat', label: 'Caveat' }
+        ],
         fontSize: localStorage.getItem('fontSize') || '16',
         chatWidth: localStorage.getItem('chatContentWidth') || '100',
         messageWidth: localStorage.getItem('messageMaxWidth') || '60',
@@ -89,6 +119,9 @@ function settingsModal() {
         streamPeekEnabled: localStorage.getItem('streamPeekEnabled') !== 'false',
         streamPeekActiveEnabled: localStorage.getItem('streamPeekActiveEnabled') === 'true',
         tokenFadeMs: localStorage.getItem('tokenFadeMs') || '750',
+        animationsEnabled: localStorage.getItem('animationsEnabled') !== 'false',
+        chatSwitchAnimationsEnabled: localStorage.getItem('chatSwitchAnimationsEnabled') !== 'false',
+        animationSpeed: Math.max(-2, Math.min(2, Number.parseFloat(localStorage.getItem('animationSpeed') || '0') || 0)),
         autoUpdateCheck: localStorage.getItem('autoUpdateCheck') !== 'false',
 
         get activeNavCategory() {
@@ -337,9 +370,34 @@ function settingsModal() {
             document.documentElement.style.setProperty('--chat-content-width', `${width}%`);
         },
 
+        handleAnimationsToggle() {
+            this.animationsEnabled = ! this.animationsEnabled;
+            window.animationPreferences.setEnabled(this.animationsEnabled);
+        },
+
+        handleAnimationSpeed(speed) {
+            const next = Number(speed);
+            if (! Number.isFinite(next)) return;
+            this.animationSpeed = next;
+            window.animationPreferences.setSpeed(next);
+        },
+
+        handleChatSwitchAnimationsToggle() {
+            this.chatSwitchAnimationsEnabled = !this.chatSwitchAnimationsEnabled;
+            localStorage.setItem('chatSwitchAnimationsEnabled', String(this.chatSwitchAnimationsEnabled));
+            localStorage.removeItem('chatSwitchAnimationMode');
+        },
+
         handleTokenFadeToggle() {
             this.tokenFadeEnabled = !this.tokenFadeEnabled;
-            localStorage.setItem('tokenFadeEnabled', this.tokenFadeEnabled);
+            localStorage.setItem('tokenFadeEnabled', String(this.tokenFadeEnabled));
+
+            const storedMs = parseInt(localStorage.getItem('tokenFadeMs'), 10);
+            const ms = Number.isNaN(storedMs) ? this.tokenFadeMs : storedMs;
+
+            localStorage.setItem('tokenFadeMs', String(ms));
+            document.documentElement.style.setProperty('--token-fade-duration', `${ms}ms`);
+            window.dispatchEvent(new CustomEvent('token-fade-prefs-changed'));
         },
 
         handleCollapseChainToggle() {
@@ -387,8 +445,9 @@ function settingsModal() {
 
         handleTokenFadeSpeed(ms) {
             this.tokenFadeMs = ms;
-            localStorage.setItem('tokenFadeMs', ms);
+            localStorage.setItem('tokenFadeMs', String(ms));
             document.documentElement.style.setProperty('--token-fade-duration', `${ms}ms`);
+            window.dispatchEvent(new CustomEvent('token-fade-prefs-changed'));
         },
         
         handleMessageWidth(width) {

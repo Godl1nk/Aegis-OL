@@ -62,6 +62,8 @@ function promptForm(prompt) {
 
         saveDraft() {
             if (!this.promptId) return;
+            const ids = Object.keys(pfDraftCache);
+            if (ids.length >= 12 && !(this.promptId in pfDraftCache)) delete pfDraftCache[ids[0]];
             pfDraftCache[this.promptId] = {
                 stepIndex: this.stepIndex,
                 maxSeen: this.maxSeen,

@@ -4,6 +4,7 @@ SETTINGS_STORE = {
     apiError: false,
 
     originalCategories: {},
+    _originalSnapshot: '{}',
     changedModuleSettings: new Set(),
     categories: {},
 
@@ -22,8 +23,13 @@ SETTINGS_STORE = {
 
     systemPrompt: '',
 
+    _snapshotOriginal() {
+        this.originalCategories = JSON.parse(JSON.stringify(this.categories));
+        this._originalSnapshot = JSON.stringify(this.categories);
+    },
+
     get hasChanges() {
-        return JSON.stringify(this.categories) !== JSON.stringify(this.originalCategories);
+        return JSON.stringify(this.categories) !== this._originalSnapshot;
     },
 
     get sortedCategories() {
@@ -82,7 +88,7 @@ SETTINGS_STORE = {
             const payload = await simpleApiFetch('/api/settings/load');
 
             this.categories = payload.categories;
-            this.originalCategories = JSON.parse(JSON.stringify(this.categories));
+            this._snapshotOriginal();
             this.changedModuleSettings.clear();
 
             this.showUnsafe = payload.show_unsafe_settings;
@@ -158,7 +164,7 @@ SETTINGS_STORE = {
 
             if (result?.requires_restart) {
                 console.log("restarting server..");
-                this.originalCategories = JSON.parse(JSON.stringify(this.categories));
+                this._snapshotOriginal();
                 this.changedModuleSettings.clear();
 
                 await Alpine.store('system').restart("Restarting the server to apply your changes..");
@@ -176,7 +182,7 @@ SETTINGS_STORE = {
                 }
             }
 
-            this.originalCategories = JSON.parse(JSON.stringify(this.categories));
+            this._snapshotOriginal();
             const modelManager = Alpine.store('modelManager');
             const thinking = this.categories?.model?.settings?.enable_thinking?.value;
             if (modelManager && typeof thinking === 'boolean') modelManager.globalThinking = thinking;

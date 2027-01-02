@@ -11,7 +11,11 @@ function initMultilineInput() {
         'paddingLeft', 'boxSizing', 'wordBreak', 'overflowWrap', 'whiteSpace',
     ];
 
-    let clone = null;
+    if (window._multilineInputClone && !window._multilineInputClone.isConnected) {
+        window._multilineInputClone.remove();
+    }
+
+    let clone = window._multilineInputClone?.isConnected ? window._multilineInputClone : null;
 
     // measure at the buttons-visible width so the wrap point never moves with
     // the class; both class flips are in one sync block, so no frame ever
@@ -40,6 +44,7 @@ function initMultilineInput() {
             clone.style.overflow = 'hidden';
             clone.style.height = 'auto';
             document.body.appendChild(clone);
+            window._multilineInputClone = clone;
         }
         const styles = getComputedStyle(textarea);
         for (const prop of CLONE_PROPS) clone.style[prop] = styles[prop];

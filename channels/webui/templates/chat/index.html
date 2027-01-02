@@ -12,8 +12,13 @@
 
 <!-- the main message view -->
 <div id="messages" class="{{ 'chat-bubbles' if config.get('message_style') == 'chat' }}" x-ref="messages" x-cloak
+    :class="{ 'chat-switch-loading': $store.chat.chatSwitchLoading }"
     @scroll.throttle.100ms="$store.ui.onScroll()"
 >
+    <div id="chat-switch-loading" role="status" aria-live="polite">
+        <span class="chat-switch-loading-spinner" aria-hidden="true"></span>
+        <span class="chat-switch-loading-label">loading chat...</span>
+    </div>
     <!--
         a "turn" is:
             when it's a user turn:
@@ -65,12 +70,16 @@
 
             <!-- user turn (always one message) -->
             <template x-if="turn.role === 'user'">
-                <div class="message-wrapper user" x-data="{ get message() { return turn.messages[0] }, msgMenu: { open: false, top: 0, left: 0 }, openMsgMenu(x, y) { this.msgMenu.left = Math.max(8, Math.min(x, window.innerWidth - 220)); this.msgMenu.top = Math.min(y, window.innerHeight - 220); this.msgMenu.open = true; } }">
+                <div class="message-wrapper user" x-data="{ get message() { return turn.messages[0] }, msgMenu: { open: false, top: 0, left: 0 }, openMsgMenu(x, y) { if (turn.pending === true) return; this.msgMenu.left = Math.max(8, Math.min(x, window.innerWidth - 220)); this.msgMenu.top = Math.min(y, window.innerHeight - 220); this.msgMenu.open = true; } }">
                     <div class="message user"
+                        :class="{ pending: turn.pending === true }"
                         x-long-press
                         @long-press="window.dispatchEvent(new CustomEvent('msg-menu-opening')); openMsgMenu($event.detail.x, $event.detail.y + 32)"
                         @contextmenu.prevent="window.dispatchEvent(new CustomEvent('msg-menu-opening')); openMsgMenu($event.clientX, $event.clientY)">
                         {% include 'chat/turns/user.html' %}
+                        <!-- provisional echo of a message that is still being
+                             preprocessed: dashed border only, cleared by the
+                             authoritative user_message event -->
                         <div x-data="{ get targetIndex() { return turn.first_message_index } }" class="fullwidth">
                         </div>
                         {% include 'chat/message_timestamp.html' %}
@@ -79,7 +88,9 @@
                 </div>
             </template>
 
-            <template x-if="turn.live === true">
+            <!-- an empty live turn (snapshot replay of a retract/empty final)
+                 would render as a blank bubble above the indicators -->
+            <template x-if="turn.live === true && turnHasVisibleContent($store.stream, turn)">
                 <div class="message-wrapper assistant">
                     <div class="message assistant"
                          x-height-ratchet="$store.stream.state !== 'idle'"
@@ -170,7 +181,10 @@
                         <template x-if="(turn.steps ?? []).length > 0">
                             <div class="agent-chain" x-data="{ collapsed: !turnHasImageResult(turn), mounted: turnHasImageResult(turn),
                                      // tool-less chain (just reasoning/content)
-                                     get thoughtsOnly() { return turn.steps.every(s => s.status === 'thoughts') } }">
+                                     get thoughtsOnly() { return turn.steps.every(s => s.status === 'thoughts') },
+                                     // a turn whose only content is the thought itself: no answer underneath it
+                                     get thoughtsAlone() { return this.thoughtsOnly && (turn.final_messages ?? []).filter(m => !m._metadata?.hide).length === 0 }{% if config.get('enable_chain_expansion') %},
+                                     init() { if (this.thoughtsAlone) { this.collapsed = false; this.mounted = true; } }{% endif %} }">
                                 {# lock the chain from being expanded if it's turned off - useful in public UI exposure #}
                                 {% if not config.get('enable_chain_expansion') %}
                                 <div class="agent-chain-header locked">
@@ -242,22 +256,35 @@
         </div>
     </template>
 
-    <!-- typing indicator -->
-    <template x-if="$store.stream.state === 'message_sending' || $store.stream.state === 'message_received'">
+    <!-- typing indicator: shown from send until the first root step/control
+         token moves the state (thinking/streaming/calling_tools/processing).
+         nested lanes that render early (/compress) unstick it server-side too -->
+    <div class="message-wrapper" x-cloak
+         x-show="$store.stream.state === 'message_sending' && !$store.stream.queuedLabel($store.chat.selectedChat)"
+         x-hold-on-leave.out-of-flow="ti-leave"
+         x-transition:leave="ti-leave" x-transition:leave-start="ti-leave-start" x-transition:leave-end="ti-leave-end">
+        <div class="typing-indicator" id="typing" aria-label="AI is typing" x-ignore>
+            <span></span><span></span><span></span>
+        </div>
+    </div>
+
+    <!-- queued request placeholder (api concurrency gate) -->
+    <template x-if="$store.stream.queuedLabel($store.chat.selectedChat) && $store.stream.state === 'message_sending'">
         <div class="message-wrapper">
-            <div class="typing-indicator" id="typing" aria-label="AI is typing" x-ignore>
-                <span></span><span></span><span></span>
+            <div class="queued-indicator" aria-label="Message is queued">
+                <span class="queued-dot"></span>
+                <span x-text="$store.stream.queuedLabel($store.chat.selectedChat)"></span>
             </div>
         </div>
     </template>
 
     <!-- prompt processing indicator (works with llama.cpp and derivatives) -->
-    <template x-if="$store.stream.state === 'processing'">
-        <div class="message-wrapper">
-            {% set pp_variant = 'prompt' %}
-            {% include 'chat/prompt_processing.html' %}
-        </div>
-    </template>
+    <div class="message-wrapper" x-cloak x-show="$store.stream.state === 'processing'" x-hold-on-leave="pp-leave"
+         x-transition:enter="pp-enter" x-transition:enter-start="pp-enter-start" x-transition:enter-end="pp-enter-end"
+         x-transition:leave="pp-leave" x-transition:leave-start="pp-leave-start" x-transition:leave-end="pp-leave-end">
+        {% set pp_variant = 'prompt' %}
+        {% include 'chat/prompt_processing.html' %}
+    </div>
 
     {{ extension_slot("below_chat_history") }}
 </div>
@@ -327,6 +354,12 @@
 
     <div id="autocomplete-anchor" x-data="commandAutocomplete()" x-cloak style="position: absolute; left: 0; bottom: 0; z-index: 60;">
         <div class="autocomplete-dropdown" x-show="visible" style="position: absolute;"
+             x-transition:enter="cam-slide"
+             x-transition:enter-start="cam-slide-down"
+             x-transition:enter-end="cam-slide-up"
+             x-transition:leave="cam-slide"
+             x-transition:leave-start="cam-slide-up"
+             x-transition:leave-end="cam-slide-down"
              @click.outside="hide()"
              x-effect="$el.closest('#input').querySelector('.input-wrapper')?.classList.toggle('ac-open', visible); syncPos()">
             <div class="autocomplete-header">

@@ -6,8 +6,6 @@ import copy
 import inspect
 
 # -- AI GENERATED CODE (Claude Opus 5.6) :: 2026-12-26 15:48 +08:00 harness:Claude
-MAX_RESULT_CHARS = 50_000
-
 def _shorten(data, limit):
     if isinstance(data, dict):
         return {key: _shorten(value, limit) for key, value in data.items()}
@@ -405,7 +403,7 @@ class ToolcallManager:
             # -- AI GENERATED CODE (GPT-6.2-Sol) :: 2026-12-08 08:04 +08:00 harness:Codex
             try:
                 func_response_str = encode_result(
-                    func_response, min(MAX_RESULT_CHARS, self.channel.manager.API.get_max_context()))
+                    func_response, min(core.config.get("core", "max_toolcall_result_size") * 3, self.channel.manager.API.get_max_context()))
             except (TypeError, ValueError, RecursionError) as error:
                 detail = core.detail_error(error) if core.debug else str(error)
                 message = f"Tool returned an invalid result: {detail}"

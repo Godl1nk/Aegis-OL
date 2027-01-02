@@ -48,6 +48,10 @@ function parseStoredTags() {
 let _peekCanvas = null;
 let _peekCtx = null;
 let _peekMetrics = null;
+let _turnStaggerTimer = null;
+let _turnStaggerBlocks = [];
+let _turnStaggerGeneration = 0;
+const _chatReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function peekMeasureContext(font) {
     if (!_peekCanvas) {
@@ -78,6 +82,7 @@ function peekFitLine(line, ctx, maxWidth, ellipsisWidth) {
 
 CHAT_STORE = {
     dayGroups: [],
+    staggerSeenChats: new Set(),
     chatLimit: 10,
 
     serverRevision: null,
@@ -95,6 +100,8 @@ CHAT_STORE = {
     chat: {},
     selectedChat: null,
     _switchingTo: null,
+    chatSwitchLoading: false,
+    _chatLoadGeneration: 0,
     selectedCategory: localStorage.getItem('sidebarCategory') || 'general',
 
     _sending: false,
@@ -116,10 +123,32 @@ CHAT_STORE = {
         const el = document.getElementById(`chat-${chatId}`);
         if (!el) return;
 
+        if (window.animationPreferences?.isEnabled() === false || _chatReducedMotion.matches) {
+            if (el._activityEnd) {
+                el.removeEventListener('animationend', el._activityEnd);
+                el._activityEnd = null;
+            }
+            el.classList.remove('activity-pulse');
+            return;
+        }
+
+        if (el._activityEnd) {
+            el.removeEventListener('animationend', el._activityEnd);
+            el._activityEnd = null;
+        }
+
         el.classList.remove('activity-pulse');
         void el.offsetWidth;
         el.classList.add('activity-pulse');
-        el.addEventListener('animationend', () => el.classList.remove('activity-pulse'), { once: true });
+
+        const end = () => {
+            el.removeEventListener('animationend', end);
+            el._activityEnd = null;
+            el.classList.remove('activity-pulse');
+        };
+
+        el._activityEnd = end;
+        el.addEventListener('animationend', end);
     },
 
     clearChatActivity(chatId) {
@@ -215,6 +244,8 @@ CHAT_STORE = {
     },
 
     turnHistory: [],
+    // provisional echo of a user message that is still being preprocessed
+    pendingUserTurn: null,
     turnStart: 0,
     totalTurns: 0,
     hasMoreOlder: false,
@@ -222,6 +253,11 @@ CHAT_STORE = {
     turnPageSize: 5,
     _olderIntersecting: false,
     _loadingAhead: false,
+    _olderSwitchActive: false,
+    _olderSwitchGeneration: 0,
+    _olderAnimationPromise: null,
+    _olderAutoFollow: false,
+    _olderSwitchCancels: null,
     _unloadQueued: false,
     _lastUnloadAt: 0,
 
@@ -240,17 +276,30 @@ CHAT_STORE = {
     },
 
     _markerPos: new Map(),
+    _markerCacheHead: null,
+    _markerCacheTail: null,
 
     invalidateMarkerPositions() {
         this._markerPos.clear();
+        this._markerCacheHead = null;
+        this._markerCacheTail = null;
     },
 
     _ensureMarkerPos(container) {
         const markers = container.querySelectorAll('.pin-marker');
-        if (this._markerPos.size === markers.length) return this._markerPos;
+        if (this._markerPos.size === markers.length &&
+            this._markerCacheHead === markers[0] &&
+            this._markerCacheTail === markers[markers.length - 1]) {
+            return this._markerPos;
+        }
+
+        this._markerPos.clear();
 
         const scrollTop = container.scrollTop;
         const fresh = new Map();
+        this._markerCacheHead = markers[0] ?? null;
+        this._markerCacheTail = markers[markers.length - 1] ?? null;
+
         for (const marker of markers) {
             const turnEl = marker.nextElementSibling;
             if (!turnEl || !turnEl.matches('.turn')) continue;
@@ -492,6 +541,7 @@ CHAT_STORE = {
         this.invalidateMarkerPositions();
 
         this.turnHistory = [];
+        this.pendingUserTurn = null;
         this.turnStart = 0;
         this.totalTurns = 0;
         this.hasMoreOlder = false;
@@ -504,7 +554,8 @@ CHAT_STORE = {
 
     windowSize() {
         const last = this.turnHistory[this.turnHistory.length - 1];
-        const loaded = this.turnHistory.length - (last && last.live === true ? 1 : 0);
+        const echoed = this.pendingUserTurn && this.turnHistory.includes(this.pendingUserTurn) ? 1 : 0;
+        const loaded = this.turnHistory.length - (last && last.live === true ? 1 : 0) - echoed;
         return Math.max(this.turnPageSize, loaded);
     },
 
@@ -527,6 +578,112 @@ CHAT_STORE = {
 
         this.totalTurns = total;
         this.hasMoreOlder = this.turnStart > 0;
+        this._reattachPendingUserTurn();
+    },
+
+    /* ----------------------
+     * pending user message echo
+     *
+     * the backend emits user_message_pending the moment a message is accepted,
+     * and the authoritative user_message once preprocessing settled it (module
+     * hooks are allowed to rewrite the content). in between, reloads rebuild
+     * turnHistory from the server page - which does not carry the message yet -
+     * so the echo is re-attached after every page merge, and dropped the moment
+     * the server page does carry it.
+     * ----------------------- */
+    _pendingText(content) {
+        if (typeof content === 'string') return content;
+
+        if (Array.isArray(content)) {
+            return content
+                .filter(block => block && typeof block.text === 'string')
+                .map(block => block.text)
+                .join('\n\n');
+        }
+
+        if (content && typeof content === 'object') {
+            const inner = content.content ?? content.text ?? '';
+            return typeof inner === 'string' ? inner : this._pendingText(inner);
+        }
+
+        return '';
+    },
+
+    setPendingUserMessage(content) {
+        // a new send replaces an echo that never got confirmed
+        this.clearPendingUserMessage();
+
+        // the newest real user turn as it stands right now: the echo is only
+        // superseded when the server page gains a *newer* one, otherwise sending
+        // the same text twice in a row would consider the previous message the
+        // real one. keep the absolute index, not the object: a reload can rebuild
+        // turn history from fresh objects with the same content
+        let baselineIndex = null;
+        for (let i = this.turnHistory.length - 1; i >= 0; i--) {
+            const turn = this.turnHistory[i];
+            if (turn && turn.role === 'user' && turn.pending !== true && turn.live !== true) {
+                baselineIndex = this.turnStart + i;
+                break;
+            }
+        }
+
+        this.pendingUserTurn = {
+            role: 'user',
+            pending: true,
+            first_message_index: -1,
+            baselineIndex: baselineIndex,
+            messages: [{ role: 'user', content: this._pendingText(content) }]
+        };
+
+        this._reattachPendingUserTurn();
+    },
+
+    _reattachPendingUserTurn() {
+        const pending = this.pendingUserTurn;
+        if (!pending || pending.superseded === true) return;
+
+        const index = this.turnHistory.indexOf(pending);
+
+        // newest user turn the server knows about, the echo excluded
+        let newest = null;
+        let newestIndex = -1;
+        for (let i = this.turnHistory.length - 1; i >= 0; i--) {
+            const turn = this.turnHistory[i];
+            if (turn === pending || !turn || turn.role !== 'user' || turn.live === true) continue;
+            newest = turn;
+            newestIndex = this.turnStart + i;
+            break;
+        }
+
+        if (newest && (pending.baselineIndex == null || newestIndex > pending.baselineIndex) &&
+                (newest.messages?.[0]?.content ?? '') === (pending.messages?.[0]?.content ?? '')) {
+            // the real message arrived: replace the echo instead of doubling up
+            if (index >= 0) this.turnHistory.splice(index, 1);
+            this.pendingUserTurn = null;
+            return;
+        }
+
+        if (index >= 0) return;
+
+        // sits above the live assistant turn the stream is building
+        const last = this.turnHistory[this.turnHistory.length - 1];
+        if (last && last.live === true) this.turnHistory.splice(this.turnHistory.length - 1, 0, pending);
+        else this.turnHistory.push(pending);
+    },
+
+    // the authoritative user_message has arrived: stop re-attaching the echo,
+    // but keep it on screen until the reload carrying the real message landed
+    supersedePendingUserMessage() {
+        if (this.pendingUserTurn) this.pendingUserTurn.superseded = true;
+    },
+
+    clearPendingUserMessage() {
+        const pending = this.pendingUserTurn;
+        this.pendingUserTurn = null;
+        if (!pending) return;
+
+        const index = this.turnHistory.indexOf(pending);
+        if (index >= 0) this.turnHistory.splice(index, 1);
     },
 
     async loadOlderTurns() {
@@ -588,6 +745,39 @@ CHAT_STORE = {
         if (keepCount === 0) this.turnStart = result.start;
         this.totalTurns = result.total;
         this.hasMoreOlder = this.turnStart > 0;
+        this._reattachPendingUserTurn();
+    },
+
+    _armSwitchFollow() {
+        this._olderAutoFollow = true;
+        if (this._olderSwitchCancels) return;
+        const el = document.getElementById('messages');
+        if (!el) return;
+        const cancel = () => { this._olderAutoFollow = false; };
+        const opts = { passive: true };
+        el.addEventListener('wheel', cancel, opts);
+        el.addEventListener('touchmove', cancel, opts);
+        el.addEventListener('keydown', cancel);
+        this._olderSwitchCancels = { el, cancel, opts };
+    },
+
+    _disarmSwitchFollow() {
+        if (!this._olderSwitchCancels) return;
+        const { el, cancel, opts } = this._olderSwitchCancels;
+        el.removeEventListener('wheel', cancel, opts);
+        el.removeEventListener('touchmove', cancel, opts);
+        el.removeEventListener('keydown', cancel);
+        this._olderSwitchCancels = null;
+    },
+
+    _finishOlderSwitch(generation) {
+        if (this._olderSwitchGeneration !== generation) return;
+        this._olderSwitchActive = false;
+        const follow = this._olderAutoFollow;
+        this._disarmSwitchFollow();
+        this._olderAutoFollow = false;
+        if (follow) Alpine.store('ui').forceScrollToBottom();
+        this.loadOlderAhead();
     },
 
     loadOlderTurnsFromIntersect() {
@@ -611,12 +801,12 @@ CHAT_STORE = {
     },
 
     async _fillOlderWhileIntersecting() {
-        while (this._olderIntersecting && this.hasMoreOlder) {
+        while (this._olderIntersecting && this.hasMoreOlder && !this._olderSwitchActive) {
             const sinceUnload = performance.now() - this._lastUnloadAt;
 
             if (sinceUnload < 300) {
                 await new Promise(resolve => setTimeout(resolve, 300 - sinceUnload + 1));
-                if (!this._olderIntersecting) return;
+                if (!this._olderIntersecting || this._olderSwitchActive) return;
                 continue;
             }
 
@@ -737,31 +927,40 @@ CHAT_STORE = {
     },
 
     async load() {
-        const categoriesReady = this.reloadCategories();
-        this.loadInputHistory();
+        try {
+            const categoriesReady = this.reloadCategories();
+            this.loadInputHistory();
 
-        await categoriesReady;
+            await categoriesReady;
 
-        const cats = this.categories ?? [];
-        if (this.selectedCategory && !cats.includes(this.selectedCategory)) {
-            this.selectedCategory = cats.includes('general')
-                ? 'general'
-                : (cats[0] ?? 'general');
+            const cats = this.categories ?? [];
+            if (this.selectedCategory && !cats.includes(this.selectedCategory)) {
+                this.selectedCategory = cats.includes('general')
+                    ? 'general'
+                    : (cats[0] ?? 'general');
+            }
+            localStorage.setItem('sidebarCategory', this.selectedCategory);
+
+            localStorage.removeItem('lastSelectedChat');
+
+            await this.reloadChats(true);
+        } finally {
+            // the initial chat selection has now settled (it stays null when
+            // no chat loads at startup, which is intended). module boots
+            // wait on this flag instead of guessing: e.g. adventure_games
+            // drops its pre-paint immersion guess when it settles on null.
+            this._initialLoadDone = true;
         }
-        localStorage.setItem('sidebarCategory', this.selectedCategory);
-
-        localStorage.removeItem('lastSelectedChat');
-
-        await this.reloadChats(true);
     },
 
     /* ----------------------
      * chat manipulation
      * ----------------------- */
     /*
-     * opens a chat at its end without ever showing the top of it first
+     * scrolls the rendered chat to its end, loading older turns + waiting for
+     * images to settle. leaves visibility to the caller (loader / anchor-hidden)
      */
-    async anchorToBottom() {
+    async settleToBottom() {
         const ui = Alpine.store('ui');
         const el = document.getElementById('messages');
 
@@ -770,14 +969,25 @@ CHAT_STORE = {
             return;
         }
 
+        await Alpine.nextTick();
+        await ui.forceScrollToBottom();
+        await this.fillViewport();
+        if (ui.shouldScroll) await ui.forceScrollToBottom();
+
+        this.recomputePromptPin();
+    },
+
+    async anchorToBottom(beforeReveal = null) {
+        const el = document.getElementById('messages');
+        if (!el) {
+            await Alpine.store('ui').forceScrollToBottom();
+            return;
+        }
         el.classList.add('anchor-hidden');
         try {
-            await Alpine.nextTick();
-            await ui.forceScrollToBottom();
-            await this.fillViewport();
-            if (ui.shouldScroll) await ui.forceScrollToBottom();
-
-            this.recomputePromptPin();
+            await this.settleToBottom();
+            this.chatSwitchLoading = false;
+            if (beforeReveal) beforeReveal();
         } finally {
             el.classList.remove('anchor-hidden');
         }
@@ -787,61 +997,338 @@ CHAT_STORE = {
         this.loadOlderAhead();
     },
 
+    pruneStaggerSeen() {
+        const keep = new Set();
+        for (const group of this.dayGroups) {
+            for (const c of (group.chats ?? [])) keep.add(c.id);
+        }
+        for (const c of (this.customChats ?? [])) keep.add(c.id);
+        for (const id of this.staggerSeenChats) {
+            if (!keep.has(id)) this.staggerSeenChats.delete(id);
+        }
+    },
+
+    clearTurnEntryStagger() {
+        _turnStaggerGeneration += 1;
+        if (_turnStaggerTimer !== null) {
+            clearTimeout(_turnStaggerTimer);
+            _turnStaggerTimer = null;
+        }
+
+        const blocks = new Set(_turnStaggerBlocks);
+        document.querySelectorAll('#messages > .turn-block.turn-load-in').forEach(block => blocks.add(block));
+        for (const block of blocks) {
+            block.classList.remove('turn-load-in');
+            block.style.removeProperty('--turn-load-delay');
+        }
+        _turnStaggerBlocks = [];
+    },
+
+    staggerTurnEntry(previous, chatId, force = false) {
+        if (this.selectedChat !== chatId) return;
+        this.clearTurnEntryStagger();
+        if (((!previous || previous === chatId) && !force)
+            || window.animationPreferences?.isEnabled() === false
+            || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            return;
+        }
+
+        const blocks = Array.from(document.querySelectorAll('#messages > .turn-block'));
+        if (blocks.length === 0) return;
+
+        const last = blocks.length - 1;
+        blocks.forEach((block, idx) => {
+            block.classList.remove('turn-load-in');
+            block.style.setProperty('--turn-load-delay', `${Math.min((last - idx) * 24, 360)}ms`);
+        });
+        void document.body.offsetHeight;
+        blocks.forEach(block => block.classList.add('turn-load-in'));
+
+        _turnStaggerBlocks = blocks;
+        const generation = _turnStaggerGeneration;
+        _turnStaggerTimer = setTimeout(() => {
+            if (generation === _turnStaggerGeneration) {
+                this.clearTurnEntryStagger();
+            }
+        }, 3000);
+    },
+
+    chatCarouselDirection(previous, chatId) {
+        const cards = Array.from(document.querySelectorAll('#chat-list .item[id^="chat-"]'));
+        const fromIndex = cards.findIndex(card => card.id === `chat-${previous}`);
+        const toIndex = cards.findIndex(card => card.id === `chat-${chatId}`);
+        return fromIndex >= 0 && toIndex >= 0 && toIndex < fromIndex ? -1 : 1;
+    },
+
+    chatCarouselMode() {
+        return localStorage.getItem('chatSwitchAnimationsEnabled') === 'false' ? 'off' : 'horizontal';
+    },
+
+    chatAnimationsAllowed() {
+        return this.chatCarouselMode() !== 'off'
+            && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            && window.animationPreferences?.isEnabled() !== false;
+    },
+
+    async runChatCarousel(update, previous, chatId, waitForFinish = false, trackFinish = false) {
+        if (!previous || previous === chatId || !this.chatAnimationsAllowed()) {
+            if (trackFinish) this._olderAnimationPromise = Promise.resolve();
+            await update();
+            return;
+        }
+
+        if (typeof document.startViewTransition !== 'function') {
+            await update();
+            const animation = this.playChatCarouselFallback(previous, chatId);
+            if (waitForFinish && animation) {
+                await animation.finished.catch(() => {});
+            }
+            if (trackFinish) this._olderAnimationPromise = animation ? animation.finished.catch(() => {}) : Promise.resolve();
+            return;
+        }
+
+        const direction = this.chatCarouselDirection(previous, chatId);
+        const root = document.documentElement;
+        const speed = window.animationPreferences?.factor() || 1;
+        root.style.setProperty('--chat-card-in-x', `${direction * 75}%`);
+        root.style.setProperty('--chat-card-in-angle', `${direction * 30}deg`);
+        root.style.setProperty('--chat-card-out-end-x', `${-direction * 75}%`);
+        root.style.setProperty('--chat-card-out-end-angle', `${-direction * 30}deg`);
+        root.style.setProperty('--chat-card-duration', `${300 / speed}ms`);
+
+        let updateDone;
+        const transition = document.startViewTransition(() => {
+            updateDone = Promise.resolve(update());
+            return updateDone;
+        });
+        transition.ready.catch(() => {});
+        transition.finished.catch(() => {});
+        if (trackFinish) this._olderAnimationPromise = transition.finished.catch(() => {});
+        try {
+            await transition.updateCallbackDone;
+        } catch (err) {
+            if (err?.name === 'AbortError' && waitForFinish) return;
+            if (err?.name !== 'TimeoutError') throw err;
+            if (updateDone) await updateDone;
+            const animation = this.playChatCarouselFallback(previous, chatId);
+            if (waitForFinish && animation) {
+                await animation.finished.catch(() => {});
+            }
+            if (trackFinish) this._olderAnimationPromise = animation ? animation.finished.catch(() => {}) : Promise.resolve();
+            return;
+        }
+
+        try {
+            await transition.ready;
+            if (waitForFinish) {
+                await transition.finished;
+            }
+        } catch (err) {
+            if (err?.name !== 'AbortError') throw err;
+        }
+    },
+
+    playChatCarouselFallback(previous, chatId) {
+        const element = document.getElementById('messages');
+        if (!element || previous === chatId || typeof element.animate !== 'function' || !this.chatAnimationsAllowed()) return;
+
+        const direction = this.chatCarouselDirection(previous, chatId);
+        const speed = window.animationPreferences?.factor() || 1;
+        const sideTransform = `perspective(1400px) translate3d(${direction * 140}px, 0, -160px) rotateY(${direction * 30}deg) scale(0.8)`;
+        const endTransform = 'perspective(1400px) translate3d(0, 0, 0) rotateY(0deg) scale(1)';
+        element._chatCarouselAnimation?.cancel();
+        element._chatCarouselAnimation = element.animate([
+            {
+                opacity: 0.4,
+                transform: sideTransform,
+                offset: 0
+            },
+            {
+                opacity: 1,
+                transform: endTransform,
+                offset: 1
+            }
+        ], {
+            duration: 300 / speed,
+            easing: 'cubic-bezier(0.4, 0, 0.2, 1)'
+        });
+        return element._chatCarouselAnimation;
+    },
+
+    async runChatLoadCarousel(load, update, previous, chatId, generation, settle = null) {
+        const targetId = () => typeof chatId === 'function' ? chatId() : chatId;
+        const isCurrent = () => {
+            if (generation !== this._chatLoadGeneration) return false;
+            if (typeof chatId !== 'function') return this.selectedChat === chatId;
+            return this.selectedChat === previous || this.selectedChat === targetId();
+        };
+
+        this.chatSwitchLoading = false;
+        const fromEmpty = !previous;
+        // same chat reselected, or a no-settle caller (new chat) with nothing to slide in
+        // from: just load it, no transition. new chat auto-created from the empty state on
+        // send lands here too, which is why it must stay animation-free.
+        if (previous === targetId() || (fromEmpty && !settle)) {
+            const result = await load();
+            if (result && isCurrent()) await update(result);
+            if (result && settle && isCurrent()) await settle();
+            return result;
+        }
+
+        let timer = null;
+        let loadingTransition = null;
+        let settled = false;
+        const loadPromise = (async () => {
+            try {
+                const result = await load();
+                settled = true;
+                return result;
+            } catch (error) {
+                settled = true;
+                throw error;
+            }
+        })();
+
+        timer = setTimeout(() => {
+            const id = targetId();
+            if (settled || !isCurrent() || !id || id === previous) return;
+            if (fromEmpty) {
+                this.chatSwitchLoading = true;
+                return;
+            }
+            loadingTransition = this.runChatCarousel(async () => {
+                if (!isCurrent()) return;
+                this.chatSwitchLoading = true;
+                await Alpine.nextTick();
+            }, previous, id, true);
+            loadingTransition.catch(() => {});
+        }, 300);
+
+        try {
+            const result = await loadPromise;
+            if (timer) clearTimeout(timer);
+            if (loadingTransition) await loadingTransition.catch(() => {});
+
+            if (result && isCurrent()) {
+                if (!settle) {
+                    await this.runChatCarousel(async () => {
+                        if (!isCurrent()) return;
+                        await update(result);
+                    }, previous, targetId(), false, true);
+                } else if (fromEmpty || this.chatSwitchLoading) {
+                    // loader up (or nothing to slide from, so we raise our own cover).
+                    // render + settle OUTSIDE a view transition (a pending one freezes the
+                    // page); a fast load from empty has no loader so hide with anchor-hidden.
+                    // then reveal on the live dom: clearing the loader and arming the stagger
+                    // in the same tick bubbles the turns in bottom-first once loading is done.
+                    const el = document.getElementById('messages');
+                    const hide = el && !this.chatSwitchLoading;
+                    if (hide) el.classList.add('anchor-hidden');
+                    try {
+                        await update(result);
+                        if (!isCurrent()) return;
+                        await settle();
+                        if (!isCurrent()) return;
+                        this.chatSwitchLoading = false;
+                        this.staggerTurnEntry(previous, targetId(), true);
+                        await Alpine.nextTick();
+                    } finally {
+                        if (hide) el.classList.remove('anchor-hidden');
+                    }
+                } else {
+                    await this.runChatCarousel(async () => {
+                        if (!isCurrent()) return;
+                        await update(result);
+                    }, previous, targetId(), false, true);
+                    if (isCurrent()) {
+                        await this.anchorToBottom(() => this.staggerTurnEntry(previous, targetId()));
+                    }
+                }
+            } else if (generation === this._chatLoadGeneration) {
+                this.chatSwitchLoading = false;
+            }
+            return result;
+        } catch (error) {
+            if (timer) clearTimeout(timer);
+            if (loadingTransition) await loadingTransition.catch(() => {});
+            if (generation === this._chatLoadGeneration) this.chatSwitchLoading = false;
+            throw error;
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    },
+
     async loadChat(chatId) {
         this.clearChatSelection();
         if (this.selectedChat === chatId || this._switchingTo === chatId) { return; }
 
+        const generation = ++this._chatLoadGeneration;
         const stream = Alpine.store('stream');
         const previous = this.selectedChat;
         const previousCategory = this.selectedCategory;
+        this.clearTurnEntryStagger();
 
         this._switchingTo = chatId;
+        this._olderSwitchActive = true;
+        this._olderSwitchGeneration = generation;
+        this._olderAnimationPromise = null;
+        this._armSwitchFollow();
         this.selectedChat = chatId;
-        this.chat = {};
-        this.resetWindow();
         this.editingMessageIndex = null;
         this.serverRevision = null;
-        this.currentTokenUsage = 0;
         this.contextBreakdown = null;
         stream.lastTimings = null;
         this.clearChatActivity(chatId);
-        await stream.clear();
+        // -- AI GENERATED CODE (Claude Opus 5.6) :: 2027-01-02 18:30 +08:00 harness:Claude
+        // the last chat slides out while this one loads: a click on it would act on this chat
+        const messages = document.getElementById('messages');
+        if (messages) messages.inert = true;
 
         try {
-            const result = await simpleApiFetch(`/api/chat/load/${chatId}?limit=${this.turnPageSize}`);
+            await stream.clear();
+            if (generation !== this._chatLoadGeneration || this.selectedChat !== chatId) return;
+
+            const result = await this.runChatLoadCarousel(
+                () => simpleApiFetch(`/api/chat/load/${chatId}?limit=${this.turnPageSize}`),
+                async (result) => {
+                    if (this.selectedChat !== chatId) return;
+                    if (Array.isArray(result.streaming_chat_ids)) {
+                        stream.streamingChatIds = result.streaming_chat_ids;
+                    }
+                    this.resetWindow();
+                    this.chat = result;
+                    if (!result.custom) this.selectedCategory = result.category;
+                    if (typeof result.revision === 'number') this.serverRevision = result.revision;
+                    this.applyTurnPage(result, false);
+                    this.currentTokenUsage = result.token_usage;
+
+                    // chat/load just recorded this chat as seen on the backend -
+                    // sync the local list so it drops out of the special area now
+                    this.syncSpecialSeen(chatId);
+                    await Alpine.nextTick();
+                },
+                previous,
+                chatId,
+                generation,
+                () => this.settleToBottom()
+            );
+
+            if (this.selectedChat !== chatId) return;
             if (!result) {
-                if (this.selectedChat === chatId) {
-                    this._switchingTo = null;
-                    this.selectedChat = previous;
-                    if (previous) { await this.reloadChat(); }
-                }
+                this._switchingTo = null;
+                this.selectedChat = previous;
+                if (previous) { await this.reloadChat(); }
                 return;
             }
 
-            if (this.selectedChat !== chatId) {
-                return;
-            }
-            if (Array.isArray(result.streaming_chat_ids)) {
-                stream.streamingChatIds = result.streaming_chat_ids;
-            }
-
-            this.chat = result;
-            if (!result.custom) this.selectedCategory = result.category;
-            if (typeof result.revision === 'number') this.serverRevision = result.revision;
-            this.applyTurnPage(result, false);
-            this.currentTokenUsage = result.token_usage;
-            this.markSpecialSeen(chatId);
-
-            if (!result.custom && result.category !== previousCategory) {
+            const categoryChanged = !result.custom && result.category !== previousCategory;
+            if (categoryChanged) {
                 await this.reloadCategories();
                 await this.reloadChats(true);
             }
-
-            await this.anchorToBottom();
             await this.ensureChatVisible(chatId);
 
             await simpleSocketSend({ type: 'attach_stream', chat_id: chatId });
-
             document.getElementById('user-input')?.focus();
         } catch (error) {
             if (this.selectedChat === chatId && this.chat?.id !== chatId) {
@@ -852,6 +1339,19 @@ CHAT_STORE = {
         } finally {
             if (this._switchingTo === chatId) {
                 this._switchingTo = null;
+            }
+            if (generation === this._chatLoadGeneration) {
+                this.chatSwitchLoading = false;
+                if (messages) messages.inert = false;
+            }
+            if (this._olderSwitchGeneration === generation) {
+                const olderAnimation = this._olderAnimationPromise;
+                if (olderAnimation) {
+                    this._olderAnimationPromise = null;
+                    olderAnimation.then(() => this._finishOlderSwitch(generation));
+                } else {
+                    this._finishOlderSwitch(generation);
+                }
             }
         }
     },
@@ -1033,7 +1533,38 @@ CHAT_STORE = {
         return groups;
     },
 
+    _reloadGroupsCycle: null,
+    _reloadGroupsQueued: false,
+
     async reloadDayGroups() {
+        // -- AI GENERATED CODE (qwen3-8-flash-next) :: 2027-01-05 harness:openlumara
+        // one reload cycle at a time. a single delete fires a burst of reloads
+        // (local reloadChats + the chat_deleted socket reload + a fallback chat
+        // load); when they overlap, each pass resets day groups the previous
+        // pass just refetched and discards the other's in-flight pages, so a
+        // group can be left stuck at one page. concurrent callers now queue a
+        // trailing pass and await this shared cycle, so the last writer always
+        // lands a complete, filled group state.
+        if (this._reloadGroupsCycle) {
+            this._reloadGroupsQueued = true;
+            return this._reloadGroupsCycle;
+        }
+        this._reloadGroupsCycle = this._runReloadDayGroups();
+        return this._reloadGroupsCycle;
+    },
+
+    async _runReloadDayGroups() {
+        try {
+            do {
+                this._reloadGroupsQueued = false;
+                await this._reloadDayGroupsPass();
+            } while (this._reloadGroupsQueued);
+        } finally {
+            this._reloadGroupsCycle = null;
+        }
+    },
+
+    async _reloadDayGroupsPass() {
         const gen = ++this.dayFetchGen;
 
         const scroller = document.querySelector('.chats');
@@ -1049,33 +1580,43 @@ CHAT_STORE = {
 
         const incoming = groupList ?? [];
 
-        const sameStructure = this.dayGroups.length > 0 &&
-            this.dayGroups.length === incoming.length &&
-            this.dayGroups.every((g, i) => g.key === incoming[i].key && g.count === incoming[i].count);
+        const previousGroups = new Map(this.dayGroups.map(g => [g.key, g]));
 
-        if (sameStructure) {
-            for (const g of this.dayGroups) {
-                const touched = g.key === this.todayKey() ||
-                    g.chats.some(c => c.id === this.selectedChat);
-                if (!touched) continue;
-
-                g.swapNext = true;
-                g.offset = 0;
-                g.hasMore = g.count > 0;
-                g.loaded = false;
+        this.dayGroups = incoming.map(g => {
+            const previous = previousGroups.get(g.key);
+            if (!previous) {
+                return {
+                    key: g.key,
+                    label: g.label,
+                    count: g.count,
+                    chats: [],
+                    offset: 0,
+                    reloadSize: 0,
+                    hasMore: g.count > 0,
+                    loading: false,
+                    loaded: false
+                };
             }
-        } else {
-            this.dayGroups = incoming.map(g => ({
-                key: g.key,
-                label: g.label,
-                count: g.count,
-                chats: [],
-                offset: 0,
-                hasMore: g.count > 0,
-                loading: false,
-                loaded: false
-            }));
-        }
+
+            const countChanged = previous.count !== g.count;
+            previous.label = g.label;
+            previous.count = g.count;
+
+            const touched = countChanged || g.key === this.todayKey() ||
+                previous.chats.some(c => c.id === this.selectedChat);
+            if (touched) {
+                previous.swapNext = true;
+                // refetch the whole (bounded) group in one swap: at least what's
+                // on screen now, and up to the new count so the swap doesn't
+                // come up one chat short and make the loader flash again
+                previous.reloadSize = Math.min(200, Math.max(this.chatLimit, g.count, previous.chats.length));
+                previous.offset = 0;
+                previous.hasMore = g.count > 0;
+                previous.loaded = false;
+            }
+
+            return previous;
+        });
 
         const needsFetch = g => !g.loaded && g.hasMore &&
             !this.isGroupCollapsed(g) && this.groupTab(g.key) === this.timeTab;
@@ -1085,11 +1626,15 @@ CHAT_STORE = {
         );
 
         await Alpine.nextTick();
+        const canFill = g => g.hasMore &&
+            !this.isGroupCollapsed(g) && this.groupTab(g.key) === this.timeTab;
         await Promise.all(
-            this.dayGroups.filter(needsFetch).map(g => this.ensureDayChatsFilled(g))
+            this.dayGroups.filter(canFill).map(g => this.ensureDayChatsFilled(g))
         );
 
         await this.loadCustomChats();
+
+        this.pruneStaggerSeen();
 
         if (scroller) {
             scroller.scrollTop = keepScroll;
@@ -1097,20 +1642,22 @@ CHAT_STORE = {
     },
 
     customChats: [],
-    specialSeen: JSON.parse(localStorage.getItem('sidebarSpecialSeen') || '{}'),
 
-    markSpecialSeen(chatId) {
-        if (!chatId || !(this.customChats ?? []).some(c => c.id === chatId)) { return; }
-        this.specialSeen[chatId] = new Date().toISOString().replace('Z', '');
-        localStorage.setItem('sidebarSpecialSeen', JSON.stringify(this.specialSeen));
+    // the backend owns the 'has new activity' verdict: /api/chats/custom ships
+    // special_updated per chat (chat.updated vs the server-side seen marker,
+    // recorded when the chat is opened). the frontend only suppresses the dot
+    // for the chat that's currently open.
+    isSpecialUpdated(chat) {
+        return Boolean(chat?.special_updated) && chat?.id !== this.selectedChat;
     },
 
-    isSpecialUpdated(chat) {
-        if (!chat || chat.id === this.selectedChat) { return false; }
-        if (this.activityChats[chat.id]) { return true; }
-        const seen = this.specialSeen[chat.id];
-        if (!seen) { return true; }
-        return Boolean(chat.updated) && chat.updated > seen;
+    // mirrors the backend's seen verdict into the local custom-chat list.
+    // the backend stays the source of truth (chat/load and /api/chat/seen
+    // record the seen marker); this just stops the sidebar from showing a
+    // stale 'updated' flag until the next full /api/chats/custom reload.
+    syncSpecialSeen(chatId) {
+        const entry = (this.customChats ?? []).find(c => c.id === chatId);
+        if (entry?.special_updated) { entry.special_updated = false; }
     },
 
     updatedSpecialChats() {
@@ -1140,12 +1687,16 @@ CHAT_STORE = {
         group.loading = true;
         const gen = this.dayFetchGen;
         const before = group.chats.length;
+        // a swapped-in first page refetches at least the size the group had
+        // before a reload reset it, keeping the visible list stable
+        const swapped = group.swapNext;
+        const limit = swapped ? Math.max(this.chatLimit, group.reloadSize || 0) : this.chatLimit;
 
         let result = null;
         try {
             result = await simpleApiFetch(
                 `/api/chats/day?day=${group.key}&offset=${group.offset}` +
-                `&limit=${this.chatLimit}&tz_offset=${this.tzOffset()}${this.catParam()}${this.tagParam()}`
+                `&limit=${limit}&tz_offset=${this.tzOffset()}${this.catParam()}${this.tagParam()}`
             );
         } catch (err) {
             result = null;
@@ -1158,8 +1709,9 @@ CHAT_STORE = {
 
         if (!result) { group.hasMore = false; return false; }
 
-        if (group.swapNext) {
+        if (swapped) {
             group.swapNext = false;
+            group.reloadSize = 0;
             group.chats = result.messages;
         } else {
             group.chats.push(...result.messages);
@@ -1168,7 +1720,7 @@ CHAT_STORE = {
         group.hasMore = result.has_more;
         group.loaded = true;
 
-        return group.chats.length > before;
+        return swapped || group.chats.length > before;
     },
 
     setSearchInContent(on) {
@@ -1273,6 +1825,7 @@ CHAT_STORE = {
         const body = { category: category ?? this.selectedCategory };
         if (title) { body.title = title; }
         if (tags && tags.length > 0) { body.tags = tags; }
+        let targetId = '__new_chat__';
 
         const created = await simpleApiPost('/api/chat/new', body);
         if (!created?.id) return;
@@ -1609,9 +2162,29 @@ CHAT_STORE = {
         });
     },
 
+    async _fadeOutTurnsFrom(turnIndex) {
+        const rows = Array.from(document.querySelectorAll('#messages .turn[data-turn-index]'))
+            .filter(el => Number(el.dataset.turnIndex) >= turnIndex);
+        if (rows.length === 0) return true;
+        if (rows[0].classList.contains('turn-leaving')) return false;
+        if (window.animationPreferences?.isEnabled() === false || !window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return true;
+
+        const speed = window.animationPreferences?.factor() || 1;
+        let lastDelay = 0;
+        rows.forEach((el, i) => {
+            lastDelay = Math.min(i * 30, 180);
+            el.style.setProperty('--bubble-delay', `${lastDelay}ms`);
+            el.classList.add('turn-leaving');
+        });
+        await new Promise(resolve => setTimeout(resolve, (lastDelay + 230) / speed));
+        return true;
+    },
+
     async deleteMessage(turnIndex) {
         const turn = this.turnAt(turnIndex);
         if (!turn) return;
+
+        if (!await this._fadeOutTurnsFrom(turnIndex)) return;
         await simpleSocketSend({
             "type": "message_delete",
             "index": turn.first_message_index
@@ -1628,7 +2201,17 @@ CHAT_STORE = {
             return;
         }
 
+        let fadeStart = turnIndex;
+        for (let i = turnIndex; i >= 0; i--) {
+            if (this.turnAt(i)?.role === 'user') {
+                fadeStart = i;
+                break;
+            }
+        }
+
         stream.userMsg = null;
+        if (!await this._fadeOutTurnsFrom(fadeStart)) return;
+        await Alpine.nextTick();
         await simpleSocketSend({
             "type": "message_regenerate",
             "index": turn.first_message_index

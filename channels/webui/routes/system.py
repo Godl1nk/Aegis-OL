@@ -69,8 +69,21 @@ def register(app, channel):
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
         except asyncio.TimeoutError:
-            proc.kill()
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            await proc.communicate()
             return -1, "", "timed out"
+        except BaseException:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            await proc.communicate()
+            raise
         return proc.returncode, out.decode(errors="replace").strip(), err.decode(errors="replace").strip()
 
     @app.get("/api/system/update_check")

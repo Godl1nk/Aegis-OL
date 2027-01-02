@@ -10,6 +10,8 @@ window.AUTOSCROLL_PUMP_MS ??= 0;
 
 // how quickly the chat follows a reply: higher is tighter, lower is softer
 const SPRING_RATE = 10;
+// resolved once; calling matchMedia per pump start allocates a fresh query
+const _prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 UI_STORE = {
     scrollThreshold: 50,
@@ -39,6 +41,10 @@ UI_STORE = {
     _pumpTop: 0,
     _pumpSpeed: 0,
     _pumpSettleUntil: 0,
+    _pumpTick: null,
+    _pumpScrollH: 0,
+    _pumpClientH: 0,
+    _pumpDirty: true,
 
     _updateShouldScroll(el) {
         const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -50,6 +56,7 @@ UI_STORE = {
     _stopPump() {
         if (this._pumpRaf !== null) cancelAnimationFrame(this._pumpRaf);
         this._pumpRaf = null;
+        this._pumpEl = null;
         this._suppressScroll = false;
     },
 
@@ -58,7 +65,16 @@ UI_STORE = {
         const el = this._pumpEl;
         if (!el) return false;
 
-        const bottom = el.scrollHeight - el.clientHeight;
+        // measure at most once per frame, and only when something actually
+        // changed: reading scrollHeight/clientHeight forces a reflow whose cost
+        // grows with the chat, which is what made the tail crawl on phones
+        if (this._pumpDirty) {
+            this._pumpScrollH = el.scrollHeight;
+            this._pumpClientH = el.clientHeight;
+            this._pumpDirty = false;
+        }
+
+        const bottom = this._pumpScrollH - this._pumpClientH;
         const remaining = bottom - el.scrollTop;
 
         if (remaining <= 1) {
@@ -69,7 +85,7 @@ UI_STORE = {
             return false;
         }
 
-        this._pumpPrevHeight = el.scrollHeight;
+        this._pumpPrevHeight = this._pumpScrollH;
         el.scrollTo({ top: this._springTop(bottom, dt), behavior: 'instant' });
         return true;
     },
@@ -101,7 +117,7 @@ UI_STORE = {
                 return;
             }
         }
-        this._pumpRaf = requestAnimationFrame((t) => this._pumpStep(t));
+        this._pumpRaf = requestAnimationFrame(this._pumpTick);
     },
 
     // -- AI GENERATED CODE (GPT-6.2-Sol) :: 2026-12-07 08:26 +08:00 harness:Codex
@@ -159,7 +175,7 @@ UI_STORE = {
     _pumpScrollToBottom(el) {
         if (this.userScrolling) return;
 
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        if (window.animationPreferences?.isEnabled() === false || _prefersReducedMotion.matches) {
             this._stopPump();
             // instant: global scroll-behavior:smooth would animate this jump
             el.scrollTo({ top: el.scrollHeight, behavior: 'instant' });
@@ -172,13 +188,16 @@ UI_STORE = {
         this._pumpEl = el;
         this._pumpPrevTop = el.scrollTop;
         this._pumpPrevHeight = el.scrollHeight;
+        this._pumpDirty = true;
 
         if (this._pumpRaf === null) {
+            // bind the driver once: reusing it drops a closure alloc per hop
+            if (this._pumpTick === null) this._pumpTick = (t) => this._pumpStep(t);
             // seed with current time: the first hop must see a frame-sized dt
             this._pumpLast = performance.now();
             this._pumpTop = el.scrollTop;
             this._pumpSpeed = 0;
-            this._pumpRaf = requestAnimationFrame((t) => this._pumpStep(t));
+            this._pumpRaf = requestAnimationFrame(this._pumpTick);
         }
     },
 
@@ -210,15 +229,32 @@ UI_STORE = {
             target.setPointerCapture(pointerId);
         } catch (err) {}
 
+        let frameId = null;
+        let pendingWidth = startWidth;
+
+        const applyWidth = () => {
+            frameId = null;
+            this.sidebarWidth = Math.min(560, Math.max(220, pendingWidth));
+        };
+
         const onMove = (ev) => {
             if (ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
-            this.sidebarWidth = Math.min(560, Math.max(220, startWidth + ev.clientX - startX));
+
+            pendingWidth = startWidth + ev.clientX - startX;
+            if (frameId !== null) return;
+
+            frameId = requestAnimationFrame(applyWidth);
         };
 
         let ended = false;
         const onEnd = (ev) => {
             if (ev && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
             if (ended) return;
+
+            if (frameId !== null) {
+                cancelAnimationFrame(frameId);
+                applyWidth();
+            }
 
             ended = true;
             this.sidebarResizing = false;
@@ -253,10 +289,19 @@ UI_STORE = {
 
     expandReasoning: true,
     _floatingInputObserver: null,
+    _floatingInputEl: null,
 
     observeFloatingInput() {
         const input = document.getElementById('input');
         if (!input) return;
+
+        if (this._floatingInputObserver && this._floatingInputEl === input && input.isConnected) {
+            return;
+        }
+
+        if (this._floatingInputObserver) {
+            this._floatingInputObserver.disconnect();
+        }
 
         let lastHeight = -1;
         let first = true;
@@ -277,54 +322,76 @@ UI_STORE = {
 
         update();
 
-        if (!this._floatingInputObserver) {
-            this._floatingInputObserver = new ResizeObserver(update);
-        }
-
+        this._floatingInputObserver = new ResizeObserver(update);
         this._floatingInputObserver.observe(input);
+        this._floatingInputEl = input;
     },
 
     _bottomAnchorObserver: null,
+    _bottomAnchorEl: null,
 
     observeBottomAnchor() {
         const el = document.getElementById('messages');
         if (!el) return;
 
-        let lastClientHeight = el.clientHeight;
-
-        if (!this._bottomAnchorObserver) {
-            this._bottomAnchorObserver = new ResizeObserver(() => {
-                const height = el.clientHeight;
-                if (height === lastClientHeight) return;
-
-                const shrunk = height < lastClientHeight;
-                lastClientHeight = height;
-
-                if (!shrunk || !this.shouldScroll) return;
-
-                this.forceScrollToBottom('messages');
-            });
+        if (this._bottomAnchorObserver && this._bottomAnchorEl === el && el.isConnected) {
+            return;
         }
 
+        if (this._bottomAnchorObserver) {
+            this._bottomAnchorObserver.disconnect();
+        }
+
+        let lastClientHeight = el.clientHeight;
+
+        this._bottomAnchorObserver = new ResizeObserver(() => {
+            // box size moved (resize / on-screen keyboard): cached bottom is stale
+            this._pumpDirty = true;
+
+            const height = el.clientHeight;
+            if (height === lastClientHeight) return;
+
+            const shrunk = height < lastClientHeight;
+            lastClientHeight = height;
+
+            if (!shrunk || !this.shouldScroll) return;
+
+            this.forceScrollToBottom('messages');
+        });
+
         this._bottomAnchorObserver.observe(el);
+        this._bottomAnchorEl = el;
     },
 
     _contentGrowthObserver: null,
+    _contentGrowthEl: null,
 
     observeContentGrowth() {
         const el = document.getElementById('messages');
-        if (!el || this._contentGrowthObserver) return;
+        if (!el) return;
+
+        if (this._contentGrowthObserver && this._contentGrowthEl === el && el.isConnected) {
+            return;
+        }
+
+        if (this._contentGrowthObserver) {
+            this._contentGrowthObserver.disconnect();
+        }
 
         this._contentGrowthObserver = new MutationObserver(() => {
+            // never measure here: reading scrollHeight reflows the whole chat on
+            // every mutation batch. flag it and let the hop remeasure once/frame.
+            this._pumpDirty = true;
+
             if (!this.shouldScroll) return;
             if (this._pumpRaf !== null) return;
             if (this._chaseStop) return;
-            if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) {
-                this._pumpScrollToBottom(el);
-            }
+
+            this._pumpScrollToBottom(el);
         });
 
         this._contentGrowthObserver.observe(el, { childList: true, subtree: true });
+        this._contentGrowthEl = el;
     },
 
     applySidebarViewport() {
@@ -369,6 +436,8 @@ UI_STORE = {
     },
 
     checkSidebarLater(tries) {
+        if (!this.isMobile) return;
+
         requestAnimationFrame(() => {
             const el = document.getElementById('sidebar');
             if (!el || !this.isMobile) return;
@@ -380,7 +449,14 @@ UI_STORE = {
         });
     },
 
+    _sidebarGuardObserver: null,
+
     armSidebarGuard() {
+        if (this._sidebarGuardObserver) {
+            this._sidebarGuardObserver.disconnect();
+            this._sidebarGuardObserver = null;
+        }
+
         const store = Alpine.store('ui');
         const probe = Object.getOwnPropertyDescriptor(store, 'showSidebar')
             || Object.getOwnPropertyDescriptor(UI_STORE, 'showSidebar');
@@ -409,9 +485,12 @@ UI_STORE = {
         const el = document.getElementById('sidebar');
         if (!el) return;
 
-        new MutationObserver(() => {
+        this._sidebarGuardObserver = new MutationObserver(() => {
+            if (!this.isMobile) return;
+
             requestAnimationFrame(() => this.checkSidebarLater(1));
-        }).observe(el, { attributes: true, attributeFilter: ['style'] });
+        });
+        this._sidebarGuardObserver.observe(el, { attributes: true, attributeFilter: ['style'] });
     },
     // END HACKY FIX
 
@@ -497,6 +576,8 @@ UI_STORE = {
         }
 
         this.settingsCategory = (name === 'settings') ? category : null;
+        this._modalSession = (this._modalSession ?? 0) + 1;
+        document.body.classList.remove('modal-leaving');
         this.currentModal = name;
 
         if (name === 'logs') {
@@ -507,6 +588,27 @@ UI_STORE = {
         }
     },
     async closeModal() {
+        const modal = this.currentModal;
+        if (!modal || this._modalLeaving) return;
+
+        const motionOk = window.animationPreferences?.isEnabled() !== false &&
+            window.matchMedia('(prefers-reduced-motion: no-preference)').matches &&
+            document.querySelector('.modal');
+
+        if (!motionOk) {
+            this.currentModal = null;
+            return;
+        }
+
+        const session = this._modalSession;
+        this._modalLeaving = true;
+        document.body.classList.add('modal-leaving');
+        const speed = window.animationPreferences?.factor() || 1;
+        await new Promise(resolve => setTimeout(resolve, 190 / speed));
+        this._modalLeaving = false;
+        document.body.classList.remove('modal-leaving');
+
+        if (this.currentModal !== modal || this._modalSession !== session) return;
         this.currentModal = null;
     },
 

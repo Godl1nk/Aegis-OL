@@ -139,8 +139,11 @@ function renderMarkdown(text, live = false) {
 // rendered-markdown cache; only finalized messages get cached (their content can't change)
 const _mdCache = new WeakMap();
 
-const LIVE_SPLIT_MIN_CHARS = 20000;
-const LIVE_SPLIT_MIN_STEP = 8192;
+// -- AI GENERATED CODE (Claude Opus 5.6) :: 2027-01-02 19:30 +08:00 harness:Claude
+const LIVE_SPLIT_MIN_CHARS = 4000;
+const LIVE_SPLIT_MIN_STEP = 2000;
+// a list or an indented part may still belong to the block above the blank line
+const _CONTINUES_BLOCK = /^(?:\s|[-*+>] |\d+[.)] |$)/;
 
 const _liveSplitCache = new WeakMap();
 
@@ -176,7 +179,7 @@ function renderMarkdownStream(message) {
         if (cut - st.cut < LIVE_SPLIT_MIN_STEP) break;
 
         const fences = _countFenceLines(content, st.cut, cut);
-        if ((st.parity + fences) % 2 === 0) {
+        if ((st.parity + fences) % 2 === 0 && !_CONTINUES_BLOCK.test(content.slice(cut, cut + 12))) {
             st.html += renderMarkdown(content.slice(st.cut, cut), false);
             st.cut = cut;
             st.parity = 0;
@@ -200,6 +203,8 @@ function renderMarkdownFor(message, live, raw) {
     const content = message.content || '';
 
     if (!live) {
+        _liveSplitCache.delete(message);
+
         const cached = _mdCache.get(message);
         if (cached && cached.source === content && Boolean(raw) === Boolean(cached.raw)) return cached.html;
     }

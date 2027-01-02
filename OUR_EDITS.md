@@ -3,13 +3,13 @@
 What this fork (Aegis) changes compared to [upstream OpenLumara](https://github.com/Rose22/openlumara).
 Read it before merging upstream, so our edits survive and nothing gets added twice.
 
-**Compared on 2026-12-27**
+**Compared on 2027-01-02**
 
 | | |
 |---|---|
-| Ours | `dev` after `97c039ac` |
-| Upstream | `upstream/dev` at `755e74c0`, fully merged. This is the branch we merge. `upstream/main` is older and already inside it |
-| Upstream files we changed or added | 179 (+12,547 / −2,323 lines), without this file |
+| Ours | `dev` after the merge of `144cd8bb` |
+| Upstream | `upstream/dev` at `144cd8bb`, fully merged. This is the branch we merge. `upstream/main` is older and already inside it |
+| Upstream files we changed or added | 177 (+12,575 / −2,502 lines), without this file |
 | `user_modules/` | All ours. None of it exists upstream, but it [runs there too](#on-the-original-openlumara) |
 
 **Contents**
@@ -75,6 +75,7 @@ Every removed (`-`) line should be explained by this file. Skipping this check o
 - [ ] Close the thinking box while the AI is still thinking: no empty space stays below it
 - [ ] Send a picture with a question that needs many tools: once the steps fold, no more than a third of the screen stays empty, the chat doesn't go down and up at every step, and the question pinned at the top shows the file name instead of the picture
 - [ ] Phone: drag the chat up slowly while a long reply comes in. The page never pulls back against your finger. Merge `8250428a` silently broke this: upstream took `x-auto-scroll` off `#messages`, and our touch check lived in that directive
+- [ ] `/compress` in a long chat: the Sub-process box keeps moving and the page still scrolls
 - [ ] Two devices open: pick a model on one, the other shows it at once
 - [ ] Type a draft, switch chats and refresh: the draft and the open chat are still there, and a new chat gets a short name after its first reply
 - [ ] Settings → Phone Alerts opens, **Send a test** arrives, and a reply that finishes while the page is closed sends an alert
@@ -99,7 +100,10 @@ We replaced or removed these. A merge can bring upstream's version back beside o
 | Logout code copied into the sidebar and palette | `logoutWebUI()` in `services/api.js` |
 | `.init()` calls on each store in `init.js` | Nothing. Alpine runs `init()` when a store is registered |
 | `_advance_recurring_to_future` in the scheduler | Missed recurring jobs are caught up once |
-| `on_system_prompt` in `modules/shell` | Nothing. Upstream's version builds text but never returns it |
+| `observeOlderTurns()`, `rearmOlderIntersect()` and `_olderObserver` in `stores/chat.js` | `x-intersect` on `.older-turns` and `loadOlderAhead()` |
+| Global `send_temperature` and advanced sampler settings in `core/config.py` | The same settings on each model, under `api.providers` |
+| `_no_clients` and `stop_stream()` in `ws_manager.py` | Prompts wait until a page answers. Stopping is `chat.cancel_active_turn()` in `routes/ws.py` |
+| Raw `content` and `tool_call` token handling in `services/websockets.js` | The `turn_step` and `turn_final` events. Only `timings` still uses tokens |
 
 Our own old features that must stay gone:
 
@@ -122,14 +126,14 @@ Our own old features that must stay gone:
 | File | How to resolve |
 |---|---|
 | `channels/webui/assets/js/services/websockets.js` | Upstream only updates stream state for the chat being viewed. Keep that check, with our queue handling inside it. Keep our `stream_complete` block, plus upstream's `clearChatPeek` |
-| `channels/webui/assets/js/stores/chat.js` | Keep our guards against late replies from another chat, and our `send()` with uploads. New chat must also clear upstream's multi-select |
+| `channels/webui/assets/js/stores/chat.js` | Keep our guards against late replies from another chat, our `send()` with uploads and our loading of older turns. Upstream's chat switch animation, loader and pending message stay. New chat must also clear upstream's multi-select |
 | `channels/webui/assets/js/stores/stream.js` | Keep both: our queue and tok/s, upstream's peek and scroll settings |
-| `channels/webui/assets/js/renderers/markdown.js`, `channels/webui/assets/js/directives/markdown.js` | Keep our `replaceHtml()` where upstream has `el.innerHTML = html`, or pictures load again for every word and the text jumps. Upstream's code-block scroll restore comes after it |
-| `channels/webui/ws_manager.py` | Ours holds the message queue. Add upstream's new events around it. `unregister_stream()` must still call `chat_namer.start()`. Both `stream_status` messages carry `model` |
+| `channels/webui/assets/js/renderers/markdown.js`, `channels/webui/assets/js/directives/markdown.js` | Keep our `replaceHtml()` where upstream has `el.innerHTML = html`, or the whole reply is drawn again for every word: long ones freeze the page and pictures load again. It also restores the scroll of code blocks |
+| `channels/webui/ws_manager.py` | Ours holds the message queue. Upstream's `request_queue` is something else: chats waiting for the model. Keep both. Add upstream's new events around it. `unregister_stream()` must still call `chat_namer.start()`. Both `stream_status` messages carry `model` |
 | `channels/webui/templates/chat/input.html` | Ours has the model and effort pickers. Button order is upstream's: stop, then send last |
 | `channels/webui/templates/chat/index.html`, `channels/webui/templates/chat/header.html` | Our desktop header, upstream's mobile header. Each is hidden on the other size |
 | `channels/webui/assets/css/sidebar.css` | Keep our tab shrinking for phones and our colours for `.item.active` |
-| `core/api.py` | Mostly rewritten here. Port upstream's fix by hand instead of taking the block |
+| `core/api.py` | Mostly rewritten here. Port upstream's fix by hand instead of taking the block. Our `_request_slot()` waits in upstream's `_gate_acquire()` list |
 | `core/chat.py`, `core/toolcalls.py` | Keep our cancel handling and the `tools=` argument through every stream call. In the error check of `toolcalls.py`, keep our retry without pictures and the saved text around upstream's `throw_stream_error()` |
 | `core/config.py` | Keep the removed global model settings removed. If upstream changes the default of one, change it in `core/context.py` or `core/api.py` and in the placeholder in `settings/api.html` |
 
@@ -233,7 +237,7 @@ Every upstream file we touch. **New** means we added the file.
 | `storage.py` | `_storage_open()` writes to `<file>.tmp` and swaps it in when complete, so a crash can't empty a chat or the settings. Every store saves through it, so keep our writing part on a merge. Also saves notes in a category called `notes`, which upstream loses |
 | `sysprompt.py` | The frozen prompt is only reused for the model it was made for |
 | `tool_loader.py` | `limit_tools()` and `tools_for_request` limit what a request may call. `_preflight_args()` only mentions `tools_load` when it exists |
-| `toolcalls.py` | Rechecks tool permission per call. Closes every pending call on cancel. A reply that fails after a tool keeps the text it had. `_images` results shown to the model once. `encode_result()` cuts results over 50,000 characters (less for models with a small context), keeping the start and end, and sends Chinese as plain text instead of `\u4f60` codes, in the model's own arguments too. Arguments go through `_preflight_args()` first, so the model gets a clear error and numbers sent as text work |
+| `toolcalls.py` | Rechecks tool permission per call. Closes every pending call on cancel. A reply that fails after a tool keeps the text it had. `_images` results shown to the model once. `encode_result()` cuts results over upstream's `max_toolcall_result_size` (less for models with a small context), keeping the start and end, and sends Chinese as plain text instead of `\u4f60` codes, in the model's own arguments too. Arguments go through `_preflight_args()` first, so the model gets a clear error and numbers sent as text work |
 
 ### Channels (`channels/`)
 
@@ -295,10 +299,10 @@ Every upstream file we touch. **New** means we added the file.
 | `components/thinking_toggle.js` | Works on the active model instead of the global setting |
 | `directives/autoscroll.js` | Removes its `load` listener again |
 | `directives/height_ratchet.js` | While a reply is written, closing a box by hand gives its space back (`onToggle()`), and so do steps that fold by themselves once over a third of the screen is empty (`closeEmptySpace()`). Upstream leaves the gap until the reply is done. An upstream bug, drop ours once they fix it |
-| `directives/markdown.js` | Loads generated images and releases them. `replaceHtml()` moves pictures along when a reply grows, so they load once and nothing jumps |
+| `directives/markdown.js` | Loads generated images and releases them. `replaceHtml()` moves pictures along when a reply grows, so they load once and nothing jumps, and leaves finished paragraphs in place. The text becomes HTML once per drawn frame, not once per word |
 | `keyboard_viewport.js` | Ignores page zoom, which it took for the keyboard |
 | `libs/alpine-collapse.min.js` | Patched: `out()` calls its done callback. Without it the phone sidebar stays open. Patch again if upstream updates the library |
-| `renderers/markdown.js` | Marks generated images so they load lazily. Its work element lives in a document of its own, in ours it would load every picture for each word |
+| `renderers/markdown.js` | Marks generated images so they load lazily. Its work element lives in a document of its own, in ours it would load every picture for each word. Finished parts of a live reply are kept from 4,000 characters on (upstream: 20,000), and never cut inside a list |
 | `renderers/custom_tool_views/image_tools.js` | **New.** Image card in chat. An `<img>` can't send our request header, so pictures from the addresses in `IMAGE_TOOL_VIEW_PATHS` are fetched, once each, two screens before you reach them, and kept 10 s after their last use. A module that serves pictures needs its address in there |
 | `services/api.js` | `logoutWebUI()`. `simpleSocketSend()` returns whether it was sent |
 | `services/prompt_forms.js` | Form gets its prompt passed in, so several chats can each have one |
@@ -383,7 +387,7 @@ Every upstream file we touch. **New** means we added the file.
 | `calendar/module.py` | Date ranges respect time zones. Uses `core.user_now()` |
 | `characters/module.py` | Works when no chat is open |
 | `characters/webui/assets/js/characters.js` | Ignores late replies |
-| `coder/module.py` | Sandbox path fixes. The separate-sandbox note shows only when it is true. Installs the versions from `pyproject.toml`, because `tree-sitter-language-pack` 2 breaks creating files |
+| `coder/module.py` | Sandbox path fixes. The separate-sandbox note shows only when it is true. Two calls upstream missed when it moved to `tree-sitter-language-pack` 2: editing a symbol and the syntax check after an edit |
 | `coder/templates/openlumara_channel.py` | Typo `stry` |
 | `docs/module.py` | Aegis in its description |
 | `file_manager/module.py` | Checks file size before reading |

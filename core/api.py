@@ -150,6 +150,14 @@ def _model_option_updates(model, settings):
     return updates
 
 
+def request_queue_label(ahead):
+    """status text for a queued request"""
+    if ahead <= 0:
+        return "Queued: up next"
+    if ahead == 1:
+        return "Queued: 1 request pending"
+    return f"Queued: {ahead} requests pending"
+
 class APIHandle:
     """
     a handle for streams and API responses, used to handle concurrent requests
@@ -230,6 +238,9 @@ class APIClient():
         self._active_requests = []
         self._request_gate = None
         self._request_gate_limit = None
+        # requests standing in line, in arrival order.
+        # contains requests across chats and also queued requests within the same chat
+        self._gate_waiting = []
         self.connected = False
 
         self._messages = []
@@ -1044,6 +1055,81 @@ class APIClient():
 
         return self._request_gate
 
+    async def _gate_acquire(self, handle):
+        """register the request's arrival, wait for a gate slot, then mark it
+        as running. the waiting list doubles as the queue view for channels"""
+        gate = self._get_request_gate()
+
+        self._active_requests.append(handle)
+        self._gate_waiting.append(handle)
+        # track the consumer task while waiting so api.cancel() works
+        handle.task = asyncio.current_task()
+        self._notify_request_queue()
+        try:
+            await gate.acquire()
+        except BaseException:
+            if handle in self._gate_waiting:
+                self._gate_waiting.remove(handle)
+            if handle in self._active_requests:
+                self._active_requests.remove(handle)
+            self._notify_request_queue()
+            raise
+
+        # slot granted, no longer standing in line
+        if handle in self._gate_waiting:
+            self._gate_waiting.remove(handle)
+        self._notify_request_queue()
+        return gate
+
+    def register_chat_wait(self, handle):
+        """register a request waiting on its chat's send lock (display only).
+        it has not reached the api gate yet, but it belongs in the queue view
+        so channels can show the queued label for same-chat waits too"""
+        self._active_requests.append(handle)
+        self._gate_waiting.append(handle)
+        self._notify_request_queue()
+
+    def unregister_chat_wait(self, handle):
+        """remove a chat-wait registration (lock acquired or wait cancelled)"""
+        removed = handle in self._gate_waiting
+        if removed:
+            self._gate_waiting.remove(handle)
+        if handle in self._active_requests:
+            self._active_requests.remove(handle)
+        if removed:
+            self._notify_request_queue()
+
+    def _request_queue_snapshot(self):
+        """chat_id of each request standing in line, in order"""
+        return [
+            str(handle.owner.get("id")) if callable(getattr(handle.owner, "get", None)) else None
+            for handle in self._gate_waiting
+        ]
+
+    def _notify_request_queue(self):
+        """fire-and-forget the current queue state to channels that implement on_request_queue"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        snapshot = self._request_queue_snapshot()
+
+        for channel in getattr(self.manager, "channels", {}).values():
+            hook = getattr(channel, "on_request_queue", None)
+            if hook is None:
+                continue
+
+            async def _safe(hook=hook, snapshot=snapshot):
+                try:
+                    await hook(snapshot)
+                except Exception as e:
+                    self.manager.log("api", f"on_request_queue hook failed: {core.detail_error(e)}")
+
+            task = loop.create_task(_safe(), name="request-queue-notify")
+            self.manager._async_tasks.add(task)
+            task.add_done_callback(lambda t: self.manager._async_tasks.discard(t))
+
     # -------------------
     # Requests
     # -------------------
@@ -1145,7 +1231,7 @@ class APIClient():
             temperature = _model_number(model_entry, "temperature", float)
             max_output_tokens = _model_number(model_entry, "max_output_tokens")
         else:
-            temperature = core.config.get("model", "temperature", default=0.7)
+            temperature = core.config.get("model", "temperature")
             max_output_tokens = core.config.get("api", "max_output_tokens", default=8192)
         if temperature is not None:
             req["temperature"] = temperature
@@ -1164,7 +1250,7 @@ class APIClient():
         if model_entry and effort == "none":
             req.pop("reasoning_effort", None)
             req["chat_template_kwargs"]["enable_thinking"] = False
-        elif effort not in ("default", "none"):
+        elif effort not in ("default", "none") and (model_entry or req["chat_template_kwargs"]["enable_thinking"]):
             if model_entry:
                 req["chat_template_kwargs"]["enable_thinking"] = True
             req["reasoning_effort"] = int(effort) if effort.isascii() and effort.isdecimal() else effort
@@ -1338,14 +1424,10 @@ class APIClient():
     # -- AI GENERATED CODE (GPT-6) :: 2026-12-06 10:10 +08:00 harness:Codex
     @asynccontextmanager
     async def _request_slot(self, owner):
-        gate = self._get_request_gate()
         handle = APIHandle(owner=owner)
-        self._active_requests.append(handle)
+        handle.gate = await self._gate_acquire(handle)
+        handle.task = None
         try:
-            handle.task = asyncio.current_task()
-            await gate.acquire()
-            handle.gate = gate
-            handle.task = None
             yield handle
         finally:
             handle.release_gate()

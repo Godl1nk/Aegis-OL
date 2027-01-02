@@ -13,7 +13,6 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
     let paintedRaw = null;
     let paintedLen = -1;
 
-    let pendingHtml = null;
     let pendingLen = 0;
     let pendingMessage = null;
     let pendingRaw = false;
@@ -31,9 +30,9 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
     // was still following the bottom), restore them after the swap, and
     // re-attach autoScroll on the blocks that were following (alpine
     // directives don't run inside rendered markdown, so attach by hand)
-    const snapshotPreScroll = () => {
+    const snapshotPreScroll = (pres) => {
         const snaps = [];
-        el.querySelectorAll('pre').forEach((pre) => {
+        pres.forEach((pre) => {
             const follow = pre._autoScrollFollow ? pre._autoScrollFollow() : true;
             if (pre._mdPreScrollCleanup) pre._mdPreScrollCleanup();
             pre._mdPreScrollCleanup = null;
@@ -42,8 +41,8 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
         return snaps;
     };
 
-    const restorePreScroll = (snaps, live) => {
-        el.querySelectorAll('pre').forEach((pre, i) => {
+    const restorePreScroll = (pres, snaps, live) => {
+        pres.forEach((pre, i) => {
             const snap = snaps[i];
             if (!snap) {
                 if (live) pre._mdPreScrollCleanup = autoScroll(pre);
@@ -59,15 +58,25 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
     // text below would jump each time
     const imageSource = (img) => img.dataset.imageToolView ?? img.getAttribute('src');
 
-    const replaceHtml = (html) => {
-        const oldImages = [...el.querySelectorAll('img')];
-        if (!oldImages.length && !html.includes('<img')) {
-            el.innerHTML = html;
-            return;
-        }
-
+    // -- AI GENERATED CODE (Claude Opus 5.6) :: 2027-01-02 19:30 +08:00 harness:Claude
+    // finished paragraphs stay in place while the text grows: drawing a long reply
+    // again for every word makes the whole page stand still
+    const replaceHtml = (html, live) => {
         const incoming = document.createElement('template');
         incoming.innerHTML = html;
+        const painted = [...el.childNodes];
+        const fresh = [...incoming.content.childNodes];
+        let unchanged = 0;
+        while (live && unchanged < painted.length && painted[unchanged].isEqualNode(fresh[unchanged])) unchanged++;
+        fresh.slice(0, unchanged).forEach(node => node.remove());
+
+        const stale = document.createRange();
+        stale.setStart(el, unchanged);
+        stale.setEnd(el, painted.length);
+        const inStale = (selector) => [...el.querySelectorAll(selector)].filter(node => stale.intersectsNode(node));
+        const snaps = snapshotPreScroll(inStale('pre'));
+        const oldImages = inStale('img');
+        const pres = [...incoming.content.querySelectorAll('pre')];
         const kept = [];
         for (const img of incoming.content.querySelectorAll('img')) {
             const index = oldImages.findIndex(old => imageSource(old) === imageSource(img));
@@ -77,8 +86,10 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
             img.replaceWith(spot);
             kept.push([spot, oldImages.splice(index, 1)[0]]);
         }
-        el.replaceChildren(incoming.content);
+        painted.slice(unchanged).forEach(node => node.remove());
+        el.append(incoming.content);
         kept.forEach(([spot, img]) => spot.replaceWith(img));
+        restorePreScroll(pres, snaps, live);
 
         for (const img of oldImages) {
             releaseImages.get(img)?.();
@@ -100,9 +111,7 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
         paintedLen = len;
 
         Alpine.mutateDom(() => {
-            const snaps = snapshotPreScroll();
-            replaceHtml(html);
-            restorePreScroll(snaps, live);
+            replaceHtml(html, live);
             // NOTE: [] is truthy, must check length - otherwise a disabled
             // fade still pays for the full subtree walk every frame
             if (batches && batches.length) {
@@ -117,7 +126,6 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
         releaseImages.forEach(release => release());
         if (rafId) cancelAnimationFrame(rafId);
         rafId = null;
-        pendingHtml = null;
         pendingMessage = null;
         paintedMessage = null;
         el.querySelectorAll('pre').forEach((pre) => {
@@ -136,11 +144,10 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
             const raw = Boolean(data.raw);
 
             if (live) {
-                // keep only the newest html; one paint per frame at vsync
+                // keep only the newest text; one render and paint per frame at vsync
 
                 // -- AI GENERATED CODE (Qwen3.8-Flash-Next) :: (2026-09-16) status:reviewed
                 // each paint frame becomes a timeline sample for fade continuation
-                pendingHtml = renderMarkdownFor(data.message, true, raw);
                 pendingLen = (data.message.content || '').length;
                 pendingMessage = data.message;
                 pendingRaw = raw;
@@ -148,13 +155,11 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
                 if (rafId === null) {
                     rafId = requestAnimationFrame(() => {
                         rafId = null;
-                        const latest = pendingHtml;
                         const latestLen = pendingLen;
                         const latestMessage = pendingMessage;
                         const latestRaw = pendingRaw;
-                        pendingHtml = null;
                         pendingMessage = null;
-                        if (latest === null) return;
+                        if (latestMessage === null) return;
 
                         const now = performance.now();
 
@@ -162,7 +167,7 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
                         if (latestLen < lastLen) timeline.reset();
                         lastLen = latestLen;
 
-                        paint(latest, timeline.record(latestLen, now), latestMessage, true, latestRaw);
+                        paint(renderMarkdownFor(latestMessage, true, latestRaw), timeline.record(latestLen, now), latestMessage, true, latestRaw);
                     });
                 }
                 return;
@@ -170,7 +175,7 @@ function markdownRender(el, { expression }, { evaluateLater, effect, cleanup }) 
 
             // final render: cancel any pending frame paint and replace it
             // immediately with the definitive (cached) version
-            if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; pendingHtml = null; pendingLen = 0; pendingMessage = null; }
+            if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; pendingLen = 0; pendingMessage = null; }
 
             const finalLen = (data.message.content || '').length;
             if (paintedMessage === data.message && paintedLive === false &&
@@ -198,7 +203,11 @@ document.addEventListener('click', async (e) => {
         btn.textContent = '✗ Failed';
     }
 
-    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    clearTimeout(btn._copyResetTimer);
+    btn._copyResetTimer = setTimeout(() => {
+        btn._copyResetTimer = null;
+        btn.textContent = 'Copy';
+    }, 1500);
 });
 
 // delegated listener for the Preview button on HTML code blocks

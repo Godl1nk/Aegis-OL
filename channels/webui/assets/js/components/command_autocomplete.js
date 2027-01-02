@@ -40,7 +40,21 @@ function commandAutocomplete() {
                 this._posObserver.observe(wrapper);
             }
 
-            window.addEventListener('resize', () => this.syncPos());
+            // -- AI GENERATED CODE (Qwen4-35B-A3B) :: 2027-01-01 harness:openlumara
+            this._resizeHandler = () => this.syncPos();
+            window.addEventListener('resize', this._resizeHandler);
+        },
+
+        destroy() {
+            if (this._resizeHandler) {
+                window.removeEventListener('resize', this._resizeHandler);
+                this._resizeHandler = null;
+            }
+            if (this._posObserver) {
+                this._posObserver.disconnect();
+                this._posObserver = null;
+            }
+            if (CMD_AC === this) CMD_AC = null;
         },
 
         syncPos() {
@@ -106,6 +120,7 @@ function commandAutocomplete() {
         },
 
         filter(typed) {
+            const target = this.prefix + typed;
             const names = [];
             let anyNameHit = false;
 
@@ -116,7 +131,6 @@ function commandAutocomplete() {
                     if (!name || name.startsWith("__SPACER__")) continue;
 
                     const lower = name.toLowerCase();
-                    const target = this.prefix + typed;
 
                     let score = null;
                     if (lower.startsWith(target)) score = 200;

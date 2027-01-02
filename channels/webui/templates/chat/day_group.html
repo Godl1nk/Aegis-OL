@@ -1,4 +1,4 @@
-<div class="day-group">
+<div class="day-group" x-animate.duration.150ms>
     <button type="button" class="day-header"
         {% if dg_header_show | default('') %}x-show="{{ dg_header_show }}"{% endif %}
         :class="{ 'expanded': !({{ dg_collapsed }}) }"
@@ -11,11 +11,14 @@
 
     <template x-if="!({{ dg_collapsed }})">
         <div class="day-chats">
-            <template x-for="chat in group.chats" :key="chat.id">
+            <template x-for="(chat, i) in group.chats" :key="chat.id">
                 {% include 'chat/list_item.html' %}
             </template>
             {% if dg_loader | default(false) %}
-            <template x-if="!$store.chat.searching && group.hasMore && (!group.loaded || group.chats.length < group.count)">
+            <!-- swapNext = a first-page refetch is already in flight (reload,
+                 new chat, ...): showing the loader then only flashes it over
+                 the list that's about to be swapped wholesale -->
+            <template x-if="!$store.chat.searching && group.hasMore && !group.swapNext && (!group.loaded || group.chats.length < group.count)">
                 <div :data-day-loader="group.key"
                     x-intersect.enter="$store.chat.ensureDayChatsFilled(group, $el)"
                     class="item">loading more..</div>

@@ -7,6 +7,7 @@
     width: 100%;
     min-width: 40%;
     max-height: 100%;
+    overflow: hidden;
     background-color: var(--bg-primary);
 
     /* -- AI GENERATED CODE (GPT-6.2-Sol) :: 2026-11-25 07:51 +08:00 harness:Codex */
@@ -15,6 +16,7 @@
     }
 
     #messages {
+        view-transition-name: chat-card;
         /* the area where message bubbles show up.. duh */
         display: flex;
         flex: 1;
@@ -191,6 +193,27 @@
 
 #messages .turn .message.user {
     transition: height 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+#messages .turn .message.user:not(:has(.editing)) {
+    height: calc-size(auto, size);
+    width: calc-size(fit-content, size);
+    transform-origin: bottom right;
+    transition:
+        height 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+        width 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+        opacity 0.3s ease,
+        border-style 0.3s ease,
+        border-color 0.3s ease,
+        background-color 0.3s ease,
+        box-shadow 0.3s ease;
+    transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #messages .turn .message.user:not(:has(.editing)) {
+        transition: none;
+    }
 }
 
 #messages .turn .message-wrapper.user > .message-buttons {
